@@ -1,6 +1,7 @@
 # Edited by nc.ai 0.8.8.0 on macbook 2026-10-17 20:16:06
 # Edited by nc.ai 1.2.11 on Papasha 2026-11-14 17:45:12
 # Edited by nc.ai 1.2.15 on new-admin-pc 2026-11-17 16:27:34
+# Edited by nc.ai 1.2.15 on Papasha 2026-11-21 11:44:04
 """Состояние игры: система, тела, биология, статус, маршрут.
 
 Модель собирается из событий журнала (как это делает EDMarketConnector в
@@ -49,6 +50,10 @@ LS_M = 299_792_458.0
 # Старый множитель 4.67 (диск 20°) срабатывал уже после «Too Fast» — голос опаздывал.
 _DSS_ALT_FACTOR = 15.5
 _DSS_ALT_MIN_M = 25_000.0
+
+# Бак трития у авианосца: 1000 т (в CarrierStats ёмкости нет, только FuelLevel).
+CARRIER_FUEL_CAP = 1000.0
+
 # Ниже этой доли зоны проб высота уже «у поверхности», а не подлёт к запуску.
 _DSS_PROBE_FLOOR = 0.25
 
@@ -1440,13 +1445,17 @@ class GameState:
             self.carrier.name = e.get("Name")
         if e.get("FuelLevel") is not None:
             self.carrier.fuel_level = float(e.get("FuelLevel") or 0.0)
-        if e.get("FuelCapacity") is not None:
+            # в CarrierStats нет FuelCapacity: у носителя бак 1000 т
+            self.carrier.fuel_capacity = float(e.get("FuelCapacity") or CARRIER_FUEL_CAP)
+        elif e.get("FuelCapacity") is not None:
             self.carrier.fuel_capacity = float(e.get("FuelCapacity") or 0.0)
 
     def _on_carrierdepositfuel(self, e: dict) -> None:
         """Дозалив трития в отсек: Total — сколько стало после дозалива."""
         if e.get("Total") is not None:
             self.carrier.fuel_level = float(e.get("Total") or 0.0)
+            if not self.carrier.fuel_capacity:
+                self.carrier.fuel_capacity = CARRIER_FUEL_CAP
 
     def _remember_star(
         self,

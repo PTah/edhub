@@ -2,9 +2,10 @@
 # Edited by nc.ai 1.2.9 on new-admin-pc 2026-11-13 14:26:27
 # Edited by nc.ai 1.2.11 on Papasha 2026-11-14 16:55:35
 # Edited by nc.ai 1.2.15 on new-admin-pc 2026-11-17 16:15:33
+# Edited by nc.ai 1.2.15 on Papasha 2026-11-21 11:47:18
 [project]
 name = "edhud"
-version = "1.8.26"
+version = "1.8.27"
 description = "Elite Dangerous exploration overlay: route, biology, samples (EDHUD)"
 requires-python = ">=3.9"
 dependencies = []

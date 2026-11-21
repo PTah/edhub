@@ -2,6 +2,7 @@
 # Edited by nc.ai 1.2.9 on new-admin-pc 2026-11-13 14:26:27
 # Edited by nc.ai 1.2.11 on Papasha 2026-11-14 16:55:35
 # Edited by nc.ai 1.2.15 on new-admin-pc 2026-11-17 16:15:33
+# Edited by nc.ai 1.2.15 on Papasha 2026-11-21 11:47:38
 """EDHUD — единый оверлей исследователя Elite Dangerous.
 
 Собрано по мотивам:
@@ -13,7 +14,7 @@
     биологии, ценность проб.
 """
 
-__version__ = "1.8.26"
+__version__ = "1.8.27"
 __all__ = [
     "config",
     "journal",

@@ -1,6 +1,7 @@
 # Edited by nc.ai 0.8.8.0 on macbook 2026-10-17 20:22:52
 # Edited by nc.ai 1.2.11 on Papasha 2026-11-14 17:19:46
 # Edited by nc.ai 1.2.15 on new-admin-pc 2026-11-17 16:12:08
+# Edited by nc.ai 1.2.15 on Papasha 2026-11-21 11:44:42
 """Модель отображения HUD: из GameState в строки/сегменты для рендера.
 
 Чистый слой без зависимостей от UI — его используют и tkinter-оверлей, и
@@ -486,21 +487,36 @@ def _carrier_context(state: GameState) -> tuple[str, str] | None:
     return prefix, where
 
 
+def _carrier_fuel_segment(carrier) -> Segment | None:
+    """Остаток трития в отсеке: « · тритий 882/1 000 т»."""
+    if carrier.fuel_level is None:
+        return None
+    level = f"{carrier.fuel_level:,.0f}".replace(",", " ")
+    if carrier.fuel_capacity:
+        cap = f"{carrier.fuel_capacity:,.0f}".replace(",", " ")
+        return Segment(t("hud.carrier_fuel", level=level, cap=cap), "muted")
+    return Segment(t("hud.carrier_fuel_nocap", level=level), "muted")
+
+
 def _carrier_segments(state: GameState) -> list[Segment]:
     ctx = _carrier_context(state)
     if ctx is None:
         return []
     prefix, where = ctx
     carrier = state.carrier
+    fuel = _carrier_fuel_segment(carrier)
     if carrier.jump_pending and carrier.jump_dest_system:
         frm = carrier.jump_from_system or where
         dest = carrier.jump_dest_system
-        return [
+        parts = [
             Segment(t("hud.carrier_prep_head", prefix=prefix), "accent"),
             Segment(frm, "warn", copy=None if frm == "—" else frm),
             Segment(t("hud.carrier_prep_arrow"), "accent"),
             Segment(dest, "warn", copy=dest),
         ]
+        if fuel is not None:
+            parts.append(fuel)
+        return parts
     dist = state.carrier_distance_ly()
     if dist is None:
         if state.carrier_pos_pending:
@@ -514,7 +530,10 @@ def _carrier_segments(state: GameState) -> list[Segment]:
         key = "hud.carrier_dist_approx" if state.carrier_distance_is_approx() else "hud.carrier_dist"
         label = t(key, prefix=prefix, where=where, dist=text)
     copy = None if where == "—" else where
-    return [Segment(label, "accent", copy=copy)]
+    parts = [Segment(label, "accent", copy=copy)]
+    if fuel is not None:
+        parts.append(fuel)
+    return parts
 
 
 def _carrier_label(state: GameState) -> str | None:

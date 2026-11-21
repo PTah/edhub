@@ -21,6 +21,7 @@ from .journal import JournalWatcher
 from .model import GameState
 from .route import Route
 from .belts import BeltStore
+from .carrier import CarrierFuelStore
 from .hotspots import HotspotStore
 from .spanshdb import SpanshIndex
 from .stats import StatsStore
@@ -100,6 +101,12 @@ class App:
         self.state.mining.target = cfg.mining_target or ""
         self.store = SystemStore()
         self.store.on_save = self.state.note_local_system
+        # остаток трития носителя: игра рассказывает его только в CarrierStats,
+        # поэтому последнее известное значение держим в carrier.json
+        self.carrier_fuel = CarrierFuelStore()
+        if not self.carrier_fuel.seed(self.state.carrier):
+            self.carrier_fuel.find_in_journals(self.journal_dir)
+            self.carrier_fuel.seed(self.state.carrier)
         self._route_local_seen: set[str] = set()
         self.belt_store = BeltStore()
         self.hotspot_store = HotspotStore()
@@ -335,6 +342,8 @@ class App:
             self.collect_eddn()
             # кольца, которые просканировали, — в свою базу хотспотов
             self.hotspot_store.harvest(self.state)
+            # остаток трития носителя переживает перезапуск (carrier.json)
+            self.carrier_fuel.remember(self.state.carrier)
             # статистика сессии (по файлу журнала) — раз в полминуты на диск
             self.stats.note(self.watcher.current_file if self.watcher else None, self.state)
             self._lookup_carrier_pos()

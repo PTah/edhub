@@ -1,5 +1,6 @@
 # Edited by nc.ai 1.2.11 on Papasha 2026-11-14 14:35:25
 # Edited by nc.ai 1.2.15 on new-admin-pc 2026-11-17 16:25:45
+# Edited by nc.ai 1.2.15 on Papasha 2026-11-21 11:44:50
 """Русский и английский интерфейс.
 
 По умолчанию: русский на русской Windows, иначе английский.
@@ -121,6 +122,8 @@ _STRINGS: dict[str, dict[str, str]] = {
         "hud.sess_bio": " · био ≈{value}",
         "hud.sold": " · продано {value}",
         "hud.low_fuel": "  МАЛО ТОПЛИВА",
+        "hud.carrier_fuel": " · тритий {level}/{cap} т",
+        "hud.carrier_fuel_nocap": " · тритий {level} т",
         "hud.mining": "добыча: ",
         "hud.ff_free": "FF+",
         "hud.ff_taken": "FF",
@@ -595,6 +598,8 @@ _STRINGS: dict[str, dict[str, str]] = {
         "hud.sess_bio": " · bio ≈{value}",
         "hud.sold": " · sold {value}",
         "hud.low_fuel": "  LOW FUEL",
+        "hud.carrier_fuel": " · tritium {level}/{cap} t",
+        "hud.carrier_fuel_nocap": " · tritium {level} t",
         "hud.mining": "mining: ",
         "hud.ff_free": "FF+",
         "hud.ff_taken": "FF",

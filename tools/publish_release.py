@@ -2,15 +2,28 @@
 import subprocess
 import sys
 
-VERSION = "1.8.22"
+VERSION = "1.8.27"
 
-NOTES = """**1.8.22: exact bio totals after sampling; FF no longer stuck open**
+NOTES = """**1.8.27: остаток трития у авианосца больше не пропадает**
 
-- Planet/system bio totals use exact payouts of analysed organisms instead of prediction ranges
-- When all bio signals are taken, speculative «?» species and first-footfall ×5 range are hidden
-- Own samples mark first footfall as taken (FF), even if WasFootfalled has not updated yet
+- Причина: остаток трития игра сообщает только в событии `CarrierStats`, а оно
+  появляется лишь когда открыть управление авианосцем. В новом журнале такого
+  события нет — и после перезапуска игры/EDHUD число исчезало и в шапке
+  «Сводки», и в дашборде.
+- Теперь последнее известное значение сохраняется в `carrier.json`
+  (%LOCALAPPDATA%\\EliteDangerousHUD) и подставляется при старте. Если файла ещё
+  нет, EDHUD один раз ищет `CarrierStats` в свежих журналах (до 6 последних).
+- В `CarrierStats` нет ёмкости бака — считаем её равной 1000 т (паспортная
+  ёмкость авианосца), поэтому показывается «тритий 882/1 000 т» вместо
+  «тритий 882 т».
+- Дозалив топлива (`CarrierDepositFuel`) тоже обновляет сохранённое значение.
+- В верхнем дашборде тритий теперь есть в строке авианосца (раньше его там не
+  было вовсе) — и при обычном полёте, и во время подготовки прыжка.
+- Попутно поправлены два устаревших теста (строка авианосца и название вкладки
+  «Оформление и локализация»).
+- Тесты: 387 passed.
 
-Version 1.8.22."""
+Version 1.8.27."""
 
 ASSETS = [
     rf"dist\EDHUD-portable-{VERSION}.zip",

@@ -1,3 +1,4 @@
+<!-- Edited by nc.ai 1.2.15 on Papasha 2026-11-21 11:47:31 -->
 **Languages:** [English](README.md) · [Русский](README.ru.md)
 
 # EDHUD — one overlay from three tools
@@ -98,7 +99,8 @@ Default journal folders:
 * Linux/Proton: `…/steamapps/compatdata/359320/pfx/drive_c/users/steamuser/Saved Games/Frontier Developments/Elite Dangerous`
 
 Settings and caches live under `%LOCALAPPDATA%\EliteDangerousHUD`
-(`config.json`, `systems/`, `remote/`, `spansh.db`, `stats.json`, `prices.json`, …).
+(`config.json`, `systems/`, `remote/`, `spansh.db`, `stats.json`, `prices.json`,
+`carrier.json`, …).
 
 Step-by-step: [docs/install-windows.md](docs/install-windows.md).
 

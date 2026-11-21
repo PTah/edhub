@@ -1,6 +1,7 @@
 # Edited by nc.ai 0.8.8.0 on macbook 2026-10-17 20:13:56
 # Edited by nc.ai 1.2.11 on Papasha 2026-11-14 19:10:31
 # Edited by nc.ai 1.2.15 on new-admin-pc 2026-11-17 16:26:45
+# Edited by nc.ai 1.2.15 on Papasha 2026-11-21 11:46:28
 """Тесты конвейера: журнал -> состояние -> HUD, кэш систем, залоченный маршрут."""
 from __future__ import annotations
 
@@ -3252,7 +3253,7 @@ class AppearanceTests(unittest.TestCase):
                     walk(child)
 
             walk(dialog.win)
-            self.assertIn("Оформление", titles)
+            self.assertIn("Оформление и локализация", titles)
             self.assertIn("Окна", titles)
             dialog.theme.set("light")
             dialog._apply_theme_to_fields()

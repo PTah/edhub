@@ -1,3 +1,4 @@
+# Edited by nc.ai 1.2.15 on Papasha 2026-11-21 11:46:28
 """Колонка «Тела» маршрута берёт состав из своего кэша, а не только из EDSM «до визита»."""
 from __future__ import annotations
 
@@ -103,7 +104,9 @@ class CarrierApproxPositionTests(unittest.TestCase):
         from edhud.config import Config
 
         view = hudmodel.build_view(state, Config(), expanded=False)
-        self.assertIn("≈", view.body_row.text)
+        # карриер теперь отдельной строкой (3-я строка дашборда)
+        carrier_rows = [row.text for row in view.detail if "≈" in row.text]
+        self.assertTrue(carrier_rows, "\n".join(row.text for row in view.detail))
 
         # точные координаты (EDSM/журнал) заменяют приблизительные
         state._remember_star(address, "Sol", (0.0, 0.0, 0.0))
