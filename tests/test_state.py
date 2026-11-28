@@ -2628,6 +2628,72 @@ class BioBoardTests(unittest.TestCase):
         self.assertNotIn("футфол", focus_text)
         self.assertNotIn("FF+", focus_text)
 
+    def test_partial_analysed_total_is_exact_collected_only(self):
+        """Хотя бы один сданный био: итог планеты/системы только по сданным, цена зелёная."""
+        from edhud import values
+        from edhud.model import Organic
+
+        state = GameState()
+        body = self._icy(state, 1, 3)
+        body.was_footfalled = True
+        body.genuses = {
+            "$Codex_Ent_Tubus_Genus_Name;": 1,
+            "$Codex_Ent_Bacterial_Genus_Name;": 1,
+            "$Codex_Ent_Tussocks_Genus_Name;": 1,
+        }
+        body.dss_scanned = True
+        body.organisms["tubus"] = Organic(
+            key="tubus",
+            genus="$Codex_Ent_Tubus_Genus_Name;",
+            species="$Codex_Ent_Tubus_01_Name;",
+            genus_local="Tubus",
+            species_local="Tubus Cavas",
+            variant_local="Tubus Cavas - Red",
+            analysed=True,
+            samples=3,
+            was_logged=True,
+        )
+        collected = body.organisms["tubus"].payout
+        self.assertGreater(collected, 0)
+
+        # карточка планеты: total = только сданное, без прогнозов
+        state.apply_status(
+            {
+                "Flags": 0,
+                "BodyID": 1,
+                "BodyName": body.name,
+                "Destination": {"System": 1, "Body": 1, "Name": body.name},
+            }
+        )
+        focused = hudmodel.build_bio_board(state)
+        self.assertIsNotNone(focused)
+        assert focused is not None
+        footer_text = "\n".join(text for text, _ in focused.footers)
+        self.assertIn(values.credits(collected), footer_text)
+        self.assertTrue(any(text.startswith("итого ") and "≈" not in text for text, _ in focused.footers))
+        done_line = next(line for line in focused.lines if "Tubus" in line.text and "готово" in line.text)
+        self.assertTrue(any(seg.style == "ok" for seg in done_line.tail), done_line.tail)
+
+        # сводка системы: общий итог тоже только по сданным
+        state.apply_status(
+            {
+                "Flags": 0,
+                "BodyID": 0,
+                "BodyName": "Test A",
+                "Destination": {"System": 1, "Body": 0, "Name": "Test A"},
+            }
+        )
+        state.bio_force_system = True
+        board = hudmodel.build_bio_board(state)
+        self.assertIsNotNone(board)
+        assert board is not None
+        self.assertEqual(board.title, "биосигналы ×3")
+        planet_total = next(line for line in board.lines if "итого по планете" in line.text)
+        self.assertIn(values.credits(collected), planet_total.text)
+        system_footer = "\n".join(text for text, _ in board.footers)
+        self.assertIn(values.credits(collected), system_footer)
+        self.assertTrue(any(text.startswith("итого ") and "≈" not in text for text, _ in board.footers))
+
     def test_jump_hides_the_board(self):
         state = GameState()
         self._icy(state)

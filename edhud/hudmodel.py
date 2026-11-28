@@ -886,12 +886,26 @@ def _ff_taken(body: Body) -> bool:
     return any(organic.samples > 0 or organic.analysed for organic in body.organisms.values())
 
 
+def _analysed_payout(body: Body) -> int:
+    """Точная сумма только по сданным (analysed) биоматериалам."""
+    return sum(
+        organic.payout
+        for organic in body.organisms.values()
+        if organic.analysed and organic.payout
+    )
+
+
 def _body_reward_span(body: Body, state: GameState) -> tuple[int, int]:
-    """Сумма награды: точные payout взятых организмов + вилка только по ещё не взятым родам."""
-    exact = sum(organic.payout for organic in body.organisms.values() if organic.payout)
-    if _bio_complete(body) and exact:
+    """Сумма награды по планете.
+
+    Как только сдан хотя бы один биоматериал — только точные payout сданных.
+    Иначе: известные организмы + вилка предсказаний по ещё не взятым родам.
+    """
+    if body.bio_analysed > 0:
+        exact = _analysed_payout(body)
         return exact, exact
 
+    exact = sum(organic.payout for organic in body.organisms.values() if organic.payout)
     sampled = _sampled_genera(body)
     pred_low = 0
     pred_high = 0
@@ -920,7 +934,7 @@ def _body_lines(body: Body, state: GameState) -> tuple[list[BioLine], tuple[int,
                     Segment(organic.label, style),
                     Segment(f"  {organic.scans_text}", style),
                 ],
-                tail=[Segment(values.credits(reward) if reward else "—", "muted")],
+                tail=[Segment(values.credits(reward) if reward else "—", style if reward else "muted")],
                 bars=_reward_bars(reward),
             )
         )
@@ -1016,8 +1030,12 @@ def _system_lines(state: GameState) -> tuple[list[BioLine], tuple[int, int], tup
     total_high = 0
     ff_low = 0
     ff_high = 0
-    for body_index, body in enumerate(_own_bio_bodies(state)):
+    bodies = list(_own_bio_bodies(state))
+    any_collected = False
+    for body_index, body in enumerate(bodies):
         body_lines, (low, high) = _body_lines(body, state)
+        if body.bio_analysed > 0:
+            any_collected = True
         total_low += low
         total_high += high
         if _ff_bonus_open(body):
@@ -1053,6 +1071,11 @@ def _system_lines(state: GameState) -> tuple[list[BioLine], tuple[int, int], tup
                     tail=[Segment(_credit_span(low, high), "fg")],
                 )
             )
+    # в системе уже есть сданные био — общий итог только по ним, без прогнозов
+    if any_collected:
+        collected = sum(_analysed_payout(body) for body in bodies)
+        total_low = total_high = collected
+        ff_low = ff_high = collected
     return lines, (total_low, total_high), (ff_low, ff_high)
 
 
@@ -1083,7 +1106,8 @@ def _marked(body: Body, state: GameState) -> bool:
 
 
 def _footers(low: int, high: int, ff_low: int, ff_high: int, with_bonus: bool) -> list[tuple[str, str]]:
-    footers = [(t("hud.total", value=_credit_span(low, high)), "fg")]
+    total_key = "hud.total_exact" if low and low == high else "hud.total"
+    footers = [(t(total_key, value=_credit_span(low, high)), "fg")]
     if with_bonus and (ff_low or ff_high) and (ff_low != low or ff_high != high):
         footers.append((t("hud.footfall", value=_credit_span(ff_low, ff_high)), "accent"))
     return footers
