@@ -19,7 +19,8 @@ from typing import Any
 
 from .i18n import t
 
-from . import codex
+from . import codex, galaxy
+from .carrier import jump_tritium_cost, space_usage_used
 from .mining import format_hotspots, format_hotspots_tip  # noqa: F401 — re-export
 from .mining import ring_density as mining_ring_density
 from .miningstats import MiningMetrics
@@ -695,6 +696,8 @@ class Carrier:
     # тритий в топливном отсеке носителя (CarrierStats/CarrierDepositFuel), тонн
     fuel_level: float | None = None
     fuel_capacity: float | None = None
+    # занятая ёмкость трюма из SpaceUsage — для оценки расхода на прыжок
+    cargo_used: float | None = None
 
     @property
     def known(self) -> bool:
@@ -1313,6 +1316,7 @@ class GameState:
         if not own and station != callsign and not e.get("CarrierID"):
             return
         self.bio_hidden_until_fss = True
+        self._consume_jump_fuel(e.get("SystemAddress"), e.get("StarPos"))
         self._clear_carrier_jump()
         self._move_carrier(e.get("StarSystem"), e.get("SystemAddress"), e.get("BodyID"), e.get("StarPos"))
 
@@ -1357,6 +1361,9 @@ class GameState:
 
     def _on_carrierlocation(self, e: dict) -> None:
         self.carrier.carrier_id = e.get("CarrierID") or self.carrier.carrier_id
+        # после офлайн-прыжка игра шлёт CarrierLocation в новую систему — списываем тритий
+        if self.carrier.jump_pending:
+            self._consume_jump_fuel(e.get("SystemAddress"), e.get("StarPos"))
         self._clear_carrier_jump()
         self._move_carrier(e.get("StarSystem"), e.get("SystemAddress"), e.get("BodyID"), e.get("StarPos"))
 
@@ -1400,6 +1407,28 @@ class GameState:
         self.carrier.jump_dest_body_id = None
         self.carrier.jump_departure = None
 
+    def _consume_jump_fuel(self, dest_address=None, dest_pos=None) -> int | None:
+        """Списать тритий за завершённый прыжок (оценка по формуле Spansh)."""
+        if self.carrier.fuel_level is None or self.carrier.cargo_used is None:
+            return None
+        start = self.carrier.star_pos
+        if start is None and self.carrier.address is not None:
+            start = self._star_pos.get(int(self.carrier.address)) or galaxy.id64_position(self.carrier.address)
+        end = None
+        if isinstance(dest_pos, (list, tuple)) and len(dest_pos) == 3:
+            try:
+                end = (float(dest_pos[0]), float(dest_pos[1]), float(dest_pos[2]))
+            except (TypeError, ValueError):
+                end = None
+        address = dest_address if dest_address is not None else self.carrier.jump_dest_address
+        if end is None and address is not None:
+            end = self._star_pos.get(int(address)) or galaxy.id64_position(address)
+        if not start or not end:
+            return None
+        cost = jump_tritium_cost(math.dist(start, end), self.carrier.cargo_used, self.carrier.fuel_level)
+        self.carrier.fuel_level = max(0.0, float(self.carrier.fuel_level) - cost)
+        return cost
+
     def apply_due_carrier_jump(self) -> bool:
         """Если время отбытия прошло — переносим носитель в целевую систему."""
         dep = self.carrier.jump_departure
@@ -1411,6 +1440,7 @@ class GameState:
         system = self.carrier.jump_dest_system
         address = self.carrier.jump_dest_address
         body_id = self.carrier.jump_dest_body_id
+        self._consume_jump_fuel(address, None)
         self._clear_carrier_jump()
         self._move_carrier(system, address, body_id, None)
         return True
@@ -1443,6 +1473,9 @@ class GameState:
             self.carrier.callsign = e.get("Callsign")
         if e.get("Name"):
             self.carrier.name = e.get("Name")
+        used = space_usage_used(e.get("SpaceUsage"))
+        if used is not None:
+            self.carrier.cargo_used = used
         if e.get("FuelLevel") is not None:
             self.carrier.fuel_level = float(e.get("FuelLevel") or 0.0)
             # в CarrierStats нет FuelCapacity: у носителя бак 1000 т

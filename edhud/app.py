@@ -102,11 +102,12 @@ class App:
         self.store = SystemStore()
         self.store.on_save = self.state.note_local_system
         # остаток трития носителя: игра рассказывает его только в CarrierStats,
-        # поэтому последнее известное значение держим в carrier.json
+        # поэтому последнее известное значение держим в carrier.json; прыжки
+        # после последнего Stats (в т.ч. офлайн) досчитываем по журналу
         self.carrier_fuel = CarrierFuelStore()
-        if not self.carrier_fuel.seed(self.state.carrier):
-            self.carrier_fuel.find_in_journals(self.journal_dir)
-            self.carrier_fuel.seed(self.state.carrier)
+        self.carrier_fuel.find_in_journals(self.journal_dir)
+        self.carrier_fuel.reconcile_from_journals(self.journal_dir)
+        self.carrier_fuel.seed(self.state.carrier)
         self._route_local_seen: set[str] = set()
         self.belt_store = BeltStore()
         self.hotspot_store = HotspotStore()

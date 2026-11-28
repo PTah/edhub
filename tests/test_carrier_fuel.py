@@ -116,8 +116,188 @@ class CarrierFuelStoreTests(unittest.TestCase):
         self.assertEqual(store.data["fuel"], 640.0)
         self.assertEqual(store.data["callsign"], "GHY-7TZ")
 
-        # повторно журналы не читаем — значение уже есть
+        # повторно то же значение — не перезаписываем
         self.assertFalse(store.find_in_journals(journals))
+
+
+class CarrierJumpFuelTests(unittest.TestCase):
+    def test_jump_tritium_formula(self):
+        from edhud.carrier import jump_tritium_cost, space_usage_used
+
+        used = space_usage_used(
+            {
+                "TotalCapacity": 25000,
+                "Crew": 4170,
+                "Cargo": 14148,
+                "CargoSpaceReserved": 0,
+                "ShipPacks": 0,
+                "ModulePacks": 0,
+                "FreeSpace": 6682,
+            }
+        )
+        self.assertEqual(used, 18318.0)
+        # реальный прыжок PI-T → CS-B: 885 → 771 (114 т)
+        self.assertEqual(jump_tritium_cost(494.8678939089452, 18318, 885), 114)
+
+    def test_stats_parses_cargo_used(self):
+        state = GameState()
+        state.apply(
+            dict(
+                CARRIER_STATS,
+                FuelLevel=885,
+                SpaceUsage={
+                    "TotalCapacity": 25000,
+                    "Crew": 4170,
+                    "Cargo": 14148,
+                    "CargoSpaceReserved": 0,
+                    "ShipPacks": 0,
+                    "ModulePacks": 0,
+                    "FreeSpace": 6682,
+                },
+            )
+        )
+        self.assertEqual(state.carrier.fuel_level, 885.0)
+        self.assertEqual(state.carrier.cargo_used, 18318.0)
+
+    def test_live_jump_consumes_tritium(self):
+        state = GameState()
+        state.apply(
+            dict(
+                CARRIER_STATS,
+                FuelLevel=885,
+                SpaceUsage={
+                    "TotalCapacity": 25000,
+                    "FreeSpace": 6682,
+                    "Crew": 4170,
+                    "Cargo": 14148,
+                },
+            )
+        )
+        state.carrier.system = "From"
+        state.carrier.address = 1
+        state.carrier.star_pos = (11687.90625, 304.93750, 13719.75000)
+        state._remember_star(2, "To", (11658.62500, 194.78125, 14201.31250))
+        state.apply(
+            {
+                "event": "CarrierJumpRequest",
+                "CarrierID": 3713809664,
+                "SystemName": "To",
+                "SystemAddress": 2,
+                "BodyID": 0,
+                "DepartureTime": "2000-01-01T00:00:00Z",
+            }
+        )
+        self.assertFalse(state.carrier.jump_pending)
+        self.assertEqual(state.carrier.system, "To")
+        self.assertEqual(state.carrier.fuel_level, 771.0)
+
+    def test_reconcile_offline_jump(self):
+        journals = self.root / "journals" if hasattr(self, "root") else None
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        journals = root / "journals"
+        journals.mkdir()
+        lines = [
+            {
+                "timestamp": "2026-11-28T01:20:05Z",
+                "event": "CarrierLocation",
+                "CarrierID": 3713809664,
+                "StarSystem": "From Sys",
+                "SystemAddress": 111,
+                "BodyID": 0,
+            },
+            {
+                "timestamp": "2026-11-28T01:21:00Z",
+                "event": "Location",
+                "StarSystem": "From Sys",
+                "SystemAddress": 111,
+                "StarPos": [11687.90625, 304.93750, 13719.75000],
+            },
+            {
+                "timestamp": "2026-11-28T02:01:52Z",
+                "event": "FSDJump",
+                "StarSystem": "To Sys",
+                "SystemAddress": 222,
+                "StarPos": [11658.62500, 194.78125, 14201.31250],
+            },
+            {
+                "timestamp": "2026-11-28T02:02:49Z",
+                "event": "CarrierStats",
+                "CarrierID": 3713809664,
+                "Callsign": "GHY-7TZ",
+                "Name": "pedrikakis",
+                "FuelLevel": 885,
+                "SpaceUsage": {
+                    "TotalCapacity": 25000,
+                    "FreeSpace": 6682,
+                    "Crew": 4170,
+                    "Cargo": 14148,
+                },
+            },
+            {
+                "timestamp": "2026-11-28T02:03:01Z",
+                "event": "CarrierJumpRequest",
+                "CarrierID": 3713809664,
+                "SystemName": "To Sys",
+                "SystemAddress": 222,
+                "BodyID": 2,
+                "DepartureTime": "2026-11-28T02:19:10Z",
+            },
+            {
+                "timestamp": "2026-11-28T02:03:04Z",
+                "event": "CarrierStats",
+                "CarrierID": 3713809664,
+                "Callsign": "GHY-7TZ",
+                "Name": "pedrikakis",
+                "FuelLevel": 885,
+                "SpaceUsage": {
+                    "TotalCapacity": 25000,
+                    "FreeSpace": 6682,
+                    "Crew": 4170,
+                    "Cargo": 14148,
+                },
+            },
+            {
+                "timestamp": "2026-11-28T03:26:04Z",
+                "event": "CarrierLocation",
+                "CarrierID": 3713809664,
+                "StarSystem": "To Sys",
+                "SystemAddress": 222,
+                "BodyID": 2,
+            },
+            {
+                "timestamp": "2026-11-28T03:27:00Z",
+                "event": "Location",
+                "StarSystem": "To Sys",
+                "SystemAddress": 222,
+                "StarPos": [11658.62500, 194.78125, 14201.31250],
+            },
+        ]
+        path = journals / "Journal.2026-11-28T120000.01.log"
+        path.write_text("\n".join(json.dumps(row) for row in lines) + "\n", encoding="utf-8")
+
+        store = CarrierFuelStore(root / "carrier.json")
+        # устаревший снимок до прыжка
+        store.data = {
+            "id": 3713809664,
+            "callsign": "GHY-7TZ",
+            "name": "pedrikakis",
+            "fuel": 885.0,
+            "capacity": 1000.0,
+            "cargo_used": 18318.0,
+            "system": "From Sys",
+            "address": 111,
+            "updated": 1.0,
+        }
+        store.save()
+        self.assertTrue(store.reconcile_from_journals(journals))
+        self.assertEqual(store.data["fuel"], 771.0)
+        self.assertEqual(store.data["system"], "To Sys")
+
+        # повторная сверка не списывает второй раз
+        self.assertFalse(store.reconcile_from_journals(journals))
+        self.assertEqual(store.data["fuel"], 771.0)
 
 
 if __name__ == "__main__":
