@@ -220,6 +220,81 @@ class AlertEngineTests(unittest.TestCase):
         )
         self.assertEqual(self.engine.handle_status(self.state), [])
 
+    def test_expensive_planet_default_without_value(self) -> None:
+        """По умолчанию — только факт находки, без озвучки суммы."""
+        from edhud.model import Body
+
+        self.engine.arm()
+        self.engine.voice_expensive_planets = True
+        self.engine.voice_expensive_planet_value = False
+        self.engine.expensive_planet_credits = 1_000_000
+        self.state.system.bodies[4] = Body(
+            body_id=4,
+            name="Test System 4",
+            planet_class="Earthlike body",
+            was_discovered=False,
+            was_mapped=False,
+            mass_em=1.0,
+            radius=6_371_000.0,
+            terraform_state="Terraformable",
+        )
+        event = {
+            "event": "Scan",
+            "BodyID": 4,
+            "BodyName": "Test System 4",
+            "PlanetClass": "Earthlike body",
+            "WasDiscovered": False,
+            "WasMapped": False,
+            "SystemAddress": 12345,
+            "StarSystem": "Test System",
+            "MassEM": 1.0,
+            "Radius": 6_371_000.0,
+            "TerraformState": "Terraformable",
+        }
+        self.state.apply(event)
+        alerts = self.engine.handle(event, self.state)
+        expensive = [a for a in alerts if a.kind == "expensive_planet"]
+        self.assertEqual(len(expensive), 1)
+        self.assertEqual(expensive[0].text, "Найдена дорогая планета")
+        self.assertNotIn("кредит", expensive[0].text.lower())
+
+    def test_expensive_planet_with_value_when_enabled(self) -> None:
+        from edhud.model import Body
+
+        self.engine.arm()
+        self.engine.voice_expensive_planets = True
+        self.engine.voice_expensive_planet_value = True
+        self.engine.expensive_planet_credits = 1_000_000
+        self.state.system.bodies[5] = Body(
+            body_id=5,
+            name="Test System 5",
+            planet_class="Earthlike body",
+            was_discovered=False,
+            was_mapped=False,
+            mass_em=1.0,
+            radius=6_371_000.0,
+            terraform_state="Terraformable",
+        )
+        event = {
+            "event": "Scan",
+            "BodyID": 5,
+            "BodyName": "Test System 5",
+            "PlanetClass": "Earthlike body",
+            "WasDiscovered": False,
+            "WasMapped": False,
+            "SystemAddress": 12345,
+            "StarSystem": "Test System",
+            "MassEM": 1.0,
+            "Radius": 6_371_000.0,
+            "TerraformState": "Terraformable",
+        }
+        self.state.apply(event)
+        alerts = self.engine.handle(event, self.state)
+        expensive = [a for a in alerts if a.kind == "expensive_planet"]
+        self.assertEqual(len(expensive), 1)
+        self.assertIn("Найдена дорогая планета", expensive[0].text)
+        self.assertIn("кредит", expensive[0].text.lower())
+
     def test_dss_range_uses_body_under_ship_not_distant_target(self) -> None:
         from edhud.model import Body
 

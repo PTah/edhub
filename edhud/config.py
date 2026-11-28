@@ -205,6 +205,8 @@ class Config:
     voice_dss_range: bool = False  # функция «тормози — зона DSS» отключена (не работала)
     voice_expensive_planets: bool = True
     expensive_planet_credits: int = 2_500_000
+    # озвучивать ли сумму картографии вместе с «дорогая планета» (по умолчанию нет)
+    voice_expensive_planet_value: bool = False
     voice_rate: int = 0  # SAPI Rate -10..10
     # живой фид EDDN (ZeroMQ); pyzmq не обязателен — есть встроенный ZMTP-клиент
     eddn_enabled: bool = True

@@ -28,6 +28,7 @@ class AlertEngine:
     voice_dss_range: bool = False  # отключено: зона DSS на практике не работала
     voice_expensive_planets: bool = True
     expensive_planet_credits: int = 2_500_000
+    voice_expensive_planet_value: bool = False
     _bio_seen: set[tuple[int, int]] = field(default_factory=set)
     _system_seen: set[int] = field(default_factory=set)
     _dss_ready_seen: set[tuple[int, int]] = field(default_factory=set)
@@ -41,6 +42,9 @@ class AlertEngine:
         # «тормози — зона DSS» больше не включается: галка убрана из настроек
         self.voice_dss_range = False
         self.voice_expensive_planets = bool(getattr(cfg, "voice_expensive_planets", True))
+        self.voice_expensive_planet_value = bool(
+            getattr(cfg, "voice_expensive_planet_value", False)
+        )
         try:
             self.expensive_planet_credits = max(
                 0, int(getattr(cfg, "expensive_planet_credits", 2_500_000) or 0)
@@ -185,7 +189,10 @@ class AlertEngine:
             return None
         short = (body.name or event.get("BodyName") or t("voice.planet")).split()[-1]
         amount = values.credits(payout)
-        text = t("voice.expensive", short=short, amount=amount)
+        if self.voice_expensive_planet_value:
+            text = t("voice.expensive_with_value", amount=amount)
+        else:
+            text = t("voice.expensive")
         return Alert(
             kind="expensive_planet",
             text=text,

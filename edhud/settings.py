@@ -441,6 +441,9 @@ class SettingsDialog:
         self.expensive_planet_credits = StringVar(
             value=str(int(getattr(self.cfg, "expensive_planet_credits", 2_500_000) or 2_500_000))
         )
+        self.voice_expensive_planet_value = BooleanVar(
+            value=bool(getattr(self.cfg, "voice_expensive_planet_value", False))
+        )
         self.show_belt_clusters = BooleanVar(value=bool(getattr(self.cfg, "show_belt_clusters", True)))
         self.show_remote_bio = BooleanVar(value=bool(getattr(self.cfg, "show_remote_bio", False)))
         self.hud_show_stats = BooleanVar(value=bool(getattr(self.cfg, "hud_show_stats", True)))
@@ -619,6 +622,12 @@ class SettingsDialog:
         ttk.Entry(erow, textvariable=self.expensive_planet_credits, width=14).pack(
             side="left", padx=8
         )
+        row += 1
+        ttk.Checkbutton(
+            frm,
+            text=t("set.voice_rich_value"),
+            variable=self.voice_expensive_planet_value,
+        ).grid(row=row, column=0, sticky="w", **pad)
         row += 1
         ttk.Label(
             frm,
@@ -1167,6 +1176,7 @@ class SettingsDialog:
         self.cfg.voice_bio = bool(self.voice_bio.get())
         self.cfg.voice_first_discovery = bool(self.voice_first_discovery.get())
         self.cfg.voice_expensive_planets = bool(self.voice_expensive_planets.get())
+        self.cfg.voice_expensive_planet_value = bool(self.voice_expensive_planet_value.get())
         try:
             raw = self.expensive_planet_credits.get().replace(" ", "").replace(",", "")
             self.cfg.expensive_planet_credits = max(0, int(raw))
