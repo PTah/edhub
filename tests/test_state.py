@@ -2377,20 +2377,39 @@ class BioBoardTests(unittest.TestCase):
         self.assertNotIn("Test 4", text)
         self.assertNotIn("×2", text)
 
-    def test_target_lock_focuses_one_body_clear_restores_system(self):
-        """Цель на био-планете → одна карточка; сняли цель → снова сводка системы."""
+    def test_ship_flight_over_surface_focuses_planet(self):
+        """Корабль над поверхностью (BodyID+lat, без посадки) — био этой планеты."""
         from edhud.model import FLAG_HAS_LAT_LONG
 
         state = GameState()
         self._icy(state, 1, 4)
         second = self._icy(state, 2, 2)
         second.name = "Test 2"
-        # как в полёте: BodyID + координаты есть, но это ещё не посадка
-        state.status.body_id = 1
-        state.status.body_name = "Test 1"
-        state.status.lat = 10.0
-        state.status.lon = 20.0
-        state.status.flags = FLAG_HAS_LAT_LONG
+        state.apply_status(
+            {
+                "Flags": FLAG_HAS_LAT_LONG,
+                "BodyID": 1,
+                "BodyName": "Test 1",
+                "Latitude": 10.0,
+                "Longitude": 20.0,
+                "Altitude": 2_000,
+            }
+        )
+        self.assertTrue(state.in_atmosphere)
+        board = hudmodel.build_bio_board(state)
+        self.assertIsNotNone(board)
+        assert board is not None
+        self.assertTrue(board.title.startswith("1 · био ×4"), board.title)
+        self.assertNotIn("Test 2", "\n".join(board.plain()))
+
+    def test_target_lock_focuses_one_body_clear_keeps_near_planet(self):
+        """Цель на био-планете → одна карточка; сняли цель, но ещё рядом → та же планета."""
+        from edhud.model import FLAG_HAS_LAT_LONG
+
+        state = GameState()
+        self._icy(state, 1, 4)
+        second = self._icy(state, 2, 2)
+        second.name = "Test 2"
         state.apply_status(
             {
                 "Flags": FLAG_HAS_LAT_LONG,
@@ -2407,7 +2426,7 @@ class BioBoardTests(unittest.TestCase):
         self.assertTrue(board.title.startswith("1 · био ×4"), board.title)
         self.assertNotIn("Test 2", "\n".join(board.plain()))
 
-        # сняли цель — Destination пропал, BodyID/lat могут остаться
+        # сняли цель — Destination пропал, но BodyID/lat = ещё над планетой
         state.apply_status(
             {
                 "Flags": FLAG_HAS_LAT_LONG,
@@ -2420,30 +2439,18 @@ class BioBoardTests(unittest.TestCase):
         board = hudmodel.build_bio_board(state)
         self.assertIsNotNone(board)
         assert board is not None
-        self.assertEqual(board.title, "биосигналы ×6")
-        text = "\n".join(board.plain())
-        self.assertIn("×4", text)
-        self.assertIn("×2", text)
-        headers = [line for line in board.lines if "×" in line.text and "итого" not in line.text]
-        self.assertEqual(len(headers), 2)
+        self.assertTrue(board.title.startswith("1 · био ×4"), board.title)
+        self.assertNotIn("Test 2", "\n".join(board.plain()))
 
-    def test_unlock_with_sticky_atmosphere_restores_system_bio(self):
-        """Сняли лок, но in_atmosphere+lat ещё залипли — всё равно сводка системы, не одна планета."""
-        from edhud.model import FLAG_HAS_LAT_LONG
-
+    def test_clear_target_in_space_restores_system_bio(self):
+        """Сняли лок в космосе (без BodyID/lat) → сводка всех био системы."""
         state = GameState()
         self._icy(state, 1, 4)
         second = self._icy(state, 2, 2)
         second.name = "Test 2"
-        state.in_atmosphere = True
         state.apply_status(
             {
-                "Flags": FLAG_HAS_LAT_LONG,
-                "BodyID": 1,
-                "BodyName": "Test 1",
-                "Latitude": 10.0,
-                "Longitude": 20.0,
-                "Altitude": 5_000,
+                "Flags": 0,
                 "Destination": {"System": 1, "Body": 1, "Name": "Test 1"},
             }
         )
@@ -2451,17 +2458,7 @@ class BioBoardTests(unittest.TestCase):
         assert board is not None
         self.assertTrue(board.title.startswith("1 · био ×4"), board.title)
 
-        state.apply_status(
-            {
-                "Flags": FLAG_HAS_LAT_LONG,
-                "BodyID": 1,
-                "BodyName": "Test 1",
-                "Latitude": 10.0,
-                "Longitude": 20.0,
-                "Altitude": 5_000,
-            }
-        )
-        self.assertTrue(state.in_atmosphere)
+        state.apply_status({"Flags": 0})
         board = hudmodel.build_bio_board(state)
         self.assertIsNotNone(board)
         assert board is not None
@@ -2514,17 +2511,14 @@ class BioBoardTests(unittest.TestCase):
         headers = [line for line in board.lines if "×" in line.text and "итого" not in line.text]
         self.assertEqual(len(headers), 2)
 
-    def test_liftoff_ignores_sticky_destination(self):
-        """После взлёта залипший Destination на планете не держит одну карточку."""
+    def test_liftoff_keeps_planet_while_near(self):
+        """После взлёта (R), пока BodyID+lat — био этой планеты, не сводка системы."""
         from edhud.model import FLAG_HAS_LAT_LONG
 
         state = GameState()
         self._icy(state, 1, 4)
         second = self._icy(state, 2, 2)
         second.name = "Test 2"
-        state.status.body_id = 1
-        state.status.body_name = "Test 1"
-        state.status.flags = 1 << 1  # landed
         state.apply_status(
             {
                 "Flags": (1 << 1) | FLAG_HAS_LAT_LONG,
@@ -2547,6 +2541,41 @@ class BioBoardTests(unittest.TestCase):
                 "BodyName": "Test 1",
                 "Latitude": 10.0,
                 "Longitude": 20.0,
+                "Altitude": 500,
+                "Destination": {"System": 1, "Body": 1, "Name": "Test 1"},
+            }
+        )
+        self.assertTrue(state.bio_force_system)
+        board = hudmodel.build_bio_board(state)
+        self.assertIsNotNone(board)
+        assert board is not None
+        self.assertTrue(board.title.startswith("1 · био ×4"), board.title)
+        self.assertNotIn("Test 2", "\n".join(board.plain()))
+
+    def test_leavebody_restores_system_bio(self):
+        """LeaveBody → сводка всех био; залипший Destination больше не держит карточку."""
+        from edhud.model import FLAG_HAS_LAT_LONG
+
+        state = GameState()
+        self._icy(state, 1, 4)
+        second = self._icy(state, 2, 2)
+        second.name = "Test 2"
+        state.apply_status(
+            {
+                "Flags": FLAG_HAS_LAT_LONG,
+                "BodyID": 1,
+                "BodyName": "Test 1",
+                "Latitude": 10.0,
+                "Longitude": 20.0,
+                "Destination": {"System": 1, "Body": 1, "Name": "Test 1"},
+            }
+        )
+        assert hudmodel.build_bio_board(state) is not None
+
+        state.apply({"event": "LeaveBody", "Body": "Test 1", "BodyID": 1})
+        state.apply_status(
+            {
+                "Flags": 0,
                 "Destination": {"System": 1, "Body": 1, "Name": "Test 1"},
             }
         )
@@ -2559,11 +2588,7 @@ class BioBoardTests(unittest.TestCase):
         # лок другой планеты снимает сводку
         state.apply_status(
             {
-                "Flags": FLAG_HAS_LAT_LONG,
-                "BodyID": 1,
-                "BodyName": "Test 1",
-                "Latitude": 10.0,
-                "Longitude": 20.0,
+                "Flags": 0,
                 "Destination": {"System": 1, "Body": 2, "Name": "Test 2"},
             }
         )

@@ -759,12 +759,8 @@ def _own_bio_bodies(state: GameState) -> list[Body]:
     return sorted(bodies, key=lambda body: body.body_id)
 
 
-def _player_body(state: GameState) -> Body | None:
-    """Тело, на котором командир реально «сидит» (посадка / SRV / пешком / глид).
-
-    Атмосфера + lat сами по себе не считаются: они залипают после снятия цели
-    и снова держат карточку одной планеты вместо сводки системы.
-    """
+def _resolve_status_body(state: GameState) -> Body | None:
+    """Тело из Status.BodyID / BodyName (без проверки режима)."""
     status = state.status
     body = state.system.bodies.get(status.body_id) if status.body_id is not None else None
     if body is None:
@@ -776,7 +772,28 @@ def _player_body(state: GameState) -> Body | None:
                     break
     if body is None:
         return None
+    if body.is_star or body.star_type:
+        return None
+    return body
+
+
+def _player_body(state: GameState) -> Body | None:
+    """Тело, рядом с которым командир: посадка / SRV / пешком / глид / полёт над ним.
+
+    Status BodyID + lat/атмосфера / ApproachBody. Не в SC и не в доке.
+    """
+    status = state.status
+    if status.supercruise or status.docked:
+        return None
+    body = _resolve_status_body(state)
+    if body is None:
+        return None
     if status.landed or status.srv or status.glide or state.mode == "OnFoot":
+        return body
+    if state.in_atmosphere or status.has_lat_long:
+        return body
+    current = getattr(state, "current_body_id", None)
+    if current is not None and int(current) == int(body.body_id):
         return body
     return None
 
@@ -807,31 +824,35 @@ def _hard_on_body(state: GameState) -> bool:
 def _focus_bio_body(state: GameState) -> Body | None:
     """Планета, чьи виды показывать вместо сводки системы.
 
-    Одна планета только если:
-    • реально на поверхности (посадка / SRV / пешком / глид), или
+    Одна планета если:
+    • на поверхности (посадка / SRV / пешком / глид), или
+    • летим / взлетели, но ещё рядом (BodyID + lat/атмосфера / ApproachBody), или
     • залочена био-планета (Destination.Body ≠ 0), или
     • открыт FSS (GuiFocus 9) и выбрана карточка тела.
 
-    Лок звезды (Body 0) / снятие лока / взлёт → все био системы.
+    Лок звезды (Body 0) / LeaveBody / SC → все био системы.
     """
     status = state.status
     force_system = getattr(state, "bio_force_system", False)
     own = {body.body_id: body for body in _own_bio_bodies(state)}
+    here = _player_body(state)
 
-    # поверхность — всегда карточка этой планеты (или None, если без био)
-    if _hard_on_body(state):
-        here = _player_body(state)
-        if here is not None:
-            return here if _has_bio(here) else None
+    # посадка / SRV / пешком / глид — всегда карточка этой планеты
+    if _hard_on_body(state) and here is not None:
+        return here if _has_bio(here) else None
 
     if not own:
         return None
 
-    # лок звезды / системы → сводка (без карточки «по атмосфере»)
+    # лок звезды / системы → сводка (даже если ещё «рядом» с планетой)
     if status.destination_body == 0:
         return None
 
-    # после взлёта игнорируем залипший Destination на старой планете
+    # полёт над поверхностью / после взлёта, пока Status держит тело
+    if here is not None:
+        return here if _has_bio(here) else None
+
+    # после LeaveBody / SC — сводка, пока не будет нового лока / подхода
     if force_system:
         if status.gui_focus == 9:
             last = own.get(state.last_fss_body_id or -1)
@@ -843,7 +864,6 @@ def _focus_bio_body(state: GameState) -> Body | None:
     if locked is not None:
         return locked
 
-    # снятие цели / нет лока: атмосфера больше не фокусит одну планету
     if status.gui_focus == 9:
         last = own.get(state.last_fss_body_id or -1)
         if last is not None:
