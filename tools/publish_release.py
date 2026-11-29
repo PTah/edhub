@@ -2,15 +2,15 @@
 import subprocess
 import sys
 
-VERSION = "1.10.6"
+VERSION = "1.10.7"
 
-NOTES = """**1.10.6: Worth Next — ближайшие системы с био (Spansh)**
+NOTES = """**1.10.7: Worth Next — поиск био по XYZ, радиус ~200 ly**
 
-- Вкладка Worth больше не зависает на «systems in sphere…».
-- Next: системы, где Spansh уже знает Biological, по расстоянию.
-- Копирование имени → карта галактики.
+- Для целины вроде Coetl QR-D b45-1 Spansh часто даёт 400 на поиск по имени.
+- Теперь ищем по координатам журнала; радиус по умолчанию 200 ly.
+- Не зависает на «looking for Biological…».
 
-Version 1.10.6."""
+Version 1.10.7."""
 
 ASSETS = [
     rf"dist\EDHUD-portable-{VERSION}.zip",

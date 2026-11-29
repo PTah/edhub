@@ -2,6 +2,9 @@
 
 Фильтр ``signals`` на стороне Spansh ненадёжен (как у вкладки «Добыча»):
 берём тела в радиусе и оставляем те, у кого в ответе есть ``Biological``.
+
+Поиск по ``reference_system`` часто даёт HTTP 400, если системы нет в каталоге
+Spansh (типично для целины) — тогда идём по XYZ из журнала.
 """
 from __future__ import annotations
 
@@ -11,7 +14,7 @@ from dataclasses import dataclass
 from . import boxels, miningsearch
 from .mining import BIO_SITE_SIGNAL
 
-DEFAULT_BIO_RADIUS_LY = 100.0
+DEFAULT_BIO_RADIUS_LY = 200.0
 _PAGES = 2
 _SIZE = 500
 _TIMEOUT = 12.0
@@ -36,6 +39,47 @@ def _bio_count(body: miningsearch.RemoteBody) -> int:
     return int(body.signals.get(BIO_SITE_SIGNAL) or 0)
 
 
+def _origin_tuple(pos) -> tuple[float, float, float] | None:
+    if not (isinstance(pos, (list, tuple)) and len(pos) == 3):
+        return None
+    try:
+        return (float(pos[0]), float(pos[1]), float(pos[2]))
+    except (TypeError, ValueError):
+        return None
+
+
+def _fetch_bodies(
+    system_name: str | None,
+    origin: tuple[float, float, float] | None,
+    radius_ly: float,
+) -> list[miningsearch.RemoteBody]:
+    """Сначала XYZ (надёжно), имя — запасной вариант."""
+    errors: list[str] = []
+    if origin is not None:
+        try:
+            return _search_by_coords(origin, radius_ly)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(str(exc))
+    name = (system_name or "").strip()
+    if name:
+        try:
+            return miningsearch.search_bodies(
+                name,
+                float(radius_ly),
+                pages=_PAGES,
+                size=_SIZE,
+                timeout=_TIMEOUT,
+            )
+        except miningsearch.SpanshError as exc:
+            errors.append(str(exc))
+        except Exception as exc:  # noqa: BLE001
+            errors.append(str(exc))
+    if errors:
+        # пустой список = «ничего не нашли»; UI покажет hunt_empty
+        return []
+    return []
+
+
 def hunt_bio_systems(
     system_name: str | None,
     pos: tuple[float, float, float] | None,
@@ -46,7 +90,8 @@ def hunt_bio_systems(
 ) -> list[BioSystem]:
     """Системы с Biological в шаре Spansh, ближние сверху."""
     name = (system_name or "").strip()
-    if not name and pos is None:
+    origin = _origin_tuple(pos)
+    if not name and origin is None:
         return []
 
     visited_addr = boxels.visited_addresses(store)
@@ -54,20 +99,8 @@ def hunt_bio_systems(
     if name:
         visited_name.add(name.lower())
 
-    bodies: list[miningsearch.RemoteBody] = []
     try:
-        if name:
-            bodies = miningsearch.search_bodies(
-                name,
-                float(radius_ly),
-                pages=_PAGES,
-                size=_SIZE,
-                timeout=_TIMEOUT,
-            )
-        elif pos is not None:
-            bodies = _search_by_coords(pos, float(radius_ly))
-    except miningsearch.SpanshError:
-        return []
+        bodies = _fetch_bodies(name or None, origin, float(radius_ly))
     except Exception:
         return []
 
@@ -79,7 +112,7 @@ def hunt_bio_systems(
         key = body.system.strip()
         if not key:
             continue
-        if key.lower() == name.lower():
+        if name and key.lower() == name.lower():
             continue
         prev = by_system.get(key.lower())
         dist = float(body.distance_ly or 0.0)

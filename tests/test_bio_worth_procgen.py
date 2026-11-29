@@ -247,6 +247,48 @@ class BioSearchTests(unittest.TestCase):
         finally:
             miningsearch._post = original  # type: ignore[assignment]
 
+    def test_name_search_400_falls_back_to_coords(self):
+        from edhud import biosearch, miningsearch
+        from edhud.store import SystemStore
+
+        original_post = miningsearch._post
+        original_search = miningsearch.search_bodies
+
+        def _boom(*_a, **_k):
+            raise miningsearch.SpanshError("HTTP Error 400: Bad Request")
+
+        def _coords(payload, timeout=30.0):  # noqa: ARG001
+            self.assertIn("reference_coords", payload)
+            return {
+                "count": 1,
+                "results": [
+                    {
+                        "name": "Near Bio 1",
+                        "system_name": "Near Bio",
+                        "system_id64": 55,
+                        "body_id": 1,
+                        "distance": 55.0,
+                        "is_landable": True,
+                        "signals": [{"name": "Biological", "count": 4}],
+                    }
+                ],
+            }
+
+        miningsearch.search_bodies = _boom  # type: ignore[assignment]
+        miningsearch._post = _coords  # type: ignore[assignment]
+        try:
+            rows = biosearch.hunt_bio_systems(
+                "Unknown Virgin",
+                (1.0, 2.0, 3.0),
+                SystemStore(root=None),
+            )
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0].name, "Near Bio")
+            self.assertEqual(rows[0].bio_signals, 4)
+        finally:
+            miningsearch.search_bodies = original_search  # type: ignore[assignment]
+            miningsearch._post = original_post  # type: ignore[assignment]
+
 
 if __name__ == "__main__":
     unittest.main()
