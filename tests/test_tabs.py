@@ -63,19 +63,49 @@ class ManualTabTests(unittest.TestCase):
         self.assertEqual(w.nb.select(), str(w.tab_bodies))
         self.assertEqual(w._shown_tab, "bodies")
 
-    def test_route_view_overrides_mining_tab(self):
+    def test_idle_route_view_does_not_steal_mining_or_worth(self):
+        """После прокладки маршрута view_tab=route, но без прыжка Worth/Добыча держатся."""
+        w = self.window
+        w.update_state(self.state)
+        w.win.update()
+        self.state.view_tab = "route"
+        w.update_state(self.state)
+        w.win.update()
+        self.assertEqual(w.nb.select(), str(w.tab_route))
+
+        w.nb.select(w.tab_worth)
+        w.win.update()
+        w._on_tab_changed()
+        self.assertEqual(w._shown_tab, "worth")
+        w.update_state(self.state)
+        w.win.update()
+        self.assertEqual(w.nb.select(), str(w.tab_worth))
+
+        w.nb.select(w.tab_mining)
+        w.win.update()
+        w._on_tab_changed()
+        w.update_state(self.state)
+        w.win.update()
+        self.assertEqual(w.nb.select(), str(w.tab_mining))
+
+    def test_startjump_overrides_mining_tab(self):
         w = self.window
         w.update_state(self.state)
         w.win.update()
         w.nb.select(w.tab_mining)
         w.win.update()
         w._on_tab_changed()
-        # модель просит Route (прыжок / «В маршрут») — Добычу не держим
-        self.state.view_tab = "route"
+        self.state.apply(
+            {
+                "event": "StartJump",
+                "JumpType": "Hyperspace",
+                "StarSystem": "Elsewhere",
+                "SystemAddress": 3,
+            }
+        )
         w.update_state(self.state)
         w.win.update()
         self.assertEqual(w.nb.select(), str(w.tab_route))
-        # после прыжка — Bodies
         self.jump(3, "Elsewhere")
         w.update_state(self.state)
         w.win.update()
@@ -148,8 +178,8 @@ class ManualTabTests(unittest.TestCase):
         w.win.update()
         w._on_tab_changed()
         self.assertEqual(w._shown_tab, "sphere")
-        self.assertEqual(w._tab_view, "route")
-        # зарядка гиперпрыжка в другую систему
+        self.assertEqual(w._tab_view, "sphere")
+        # зарядка гиперпрыжка в другую систему — latch / jumping_away → Route
         self.state.apply_status(
             {
                 "Flags": 1 << 17,

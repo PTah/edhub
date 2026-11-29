@@ -1863,20 +1863,24 @@ class MainWindow:
             return
         if current == str(self.tab_worth):
             self._shown_tab = "worth"
+            self._tab_view = "worth"
             if self._state is not None and getattr(self, "worth_tab", None) is not None:
                 self.worth_tab.on_show()
             return
         if current == str(self.tab_belts):
             self._shown_tab = "belts"
+            self._tab_view = "belts"
             self._refresh_belts_list()
             return
         if current == str(self.tab_sphere):
             self._shown_tab = "sphere"
+            self._tab_view = "sphere"
             if self._state is not None:
                 self._sync_sphere_progress(self._state, force=True)
             return
         if current == str(self.tab_mining):
             self._shown_tab = "mining"
+            self._tab_view = "mining"
             if self._state is not None:
                 self.mining_tab.set_state(self._state)
                 self.mining_tab.on_show()
@@ -1884,6 +1888,7 @@ class MainWindow:
         ext = self._ext_frames.get(str(current))
         if ext is not None:
             self._shown_tab = "ext"
+            self._tab_view = "ext"
             on_show = getattr(ext, "on_show", None)
             if callable(on_show):
                 try:
@@ -1907,11 +1912,11 @@ class MainWindow:
             tab.spansh_index = index
 
     def _sticky_manual_tab(self) -> str | None:
-        """Добыча/Пояса: не уводить на Bodies в той же системе (FSS и т.п.).
+        """Worth/Добыча/Пояса/Sphere: не уводить, пока нет гиперпрыжка.
 
-        Sphere Route не удерживаем — справочник; на прыжке всегда Route.
+        На зарядке/туннеле (``jumping_away``) sticky не вызывается — всегда Route.
         """
-        if self._shown_tab in ("mining", "belts", "worth"):
+        if self._shown_tab in ("mining", "belts", "worth", "sphere"):
             return self._shown_tab
         try:
             current = self.nb.select()
@@ -1921,6 +1926,7 @@ class MainWindow:
             (getattr(self, "tab_mining", None), "mining"),
             (getattr(self, "tab_belts", None), "belts"),
             (getattr(self, "tab_worth", None), "worth"),
+            (getattr(self, "tab_sphere", None), "sphere"),
         )
         for frame, name in mapping:
             if frame is not None and current == str(frame):
@@ -1929,29 +1935,38 @@ class MainWindow:
         return None
 
     def _apply_tab(self, state: GameState) -> None:
-        """Прыжок → Route; прибытие → Bodies. Sphere не держит вкладку.
+        """Прыжок → Route; прибытие → Bodies.
 
-        Добыча/Пояса/Worth могут остаться в той же системе, пока нет прыжка и
-        модель не требует Route (зарядка / StartJump / «В маршрут»).
-        Sphere при гиперджампе всегда уступает Route — даже если модель уже
-        считала view_tab=route (ранний return по _tab_view иначе залипал).
+        Ручной выбор Worth/Добыча/Пояса/Sphere держится в той же системе, пока
+        нет гиперпрыжка. Раньше ``view_tab == route`` всегда тащил на Route —
+        после прокладки маршрута нельзя было вернуться на Worth.
         """
         tab = state.view_tab if state.view_tab in ("route", "bodies") else "bodies"
         address = state.system.address
         if self._ext_frames and self._ext_selected():
             # вкладка расширения (лог/управление) не должна уезжать на каждом прыжке
             self._shown_tab = "ext"
-            self._tab_address, self._tab_view = address, tab
+            self._tab_address, self._tab_view = address, "ext"
             return
-        # _tab_view мог остаться «route», а UI — на Sphere: смотрим и _shown_tab
+        jump_latch = bool(getattr(state, "_jump_tab_latched", False))
+        if (
+            address == self._tab_address
+            and self._shown_tab == self._tab_view
+            and self._tab_view in ("worth", "mining", "belts", "sphere", "ext")
+            and not state.jumping_away
+            and not jump_latch
+        ):
+            return
         if address == self._tab_address and tab == self._tab_view and self._shown_tab == tab:
             return
-        # старт прыжка / явный Route / смена системы — всегда слушаем модель
-        travel = bool(state.jumping_away) or tab == "route" or address != self._tab_address
+        # гиперпрыжок / StartJump (latch) / смена системы — Route/Bodies.
+        # Голый view_tab=route после прокладки маршрута sticky не ломает.
+        travel = bool(state.jumping_away) or jump_latch or address != self._tab_address
         if not travel:
             sticky = self._sticky_manual_tab()
-            if sticky is not None and address == self._tab_address:
-                self._tab_view = tab
+            if sticky is not None:
+                self._tab_address = address
+                self._tab_view = sticky
                 return
         self._tab_address = address
         self._tab_view = tab
