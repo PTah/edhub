@@ -1,8 +1,9 @@
-"""Охота по бокселям: соседние кубы и нехоженые процедурные системы.
+"""Охота по бокселям: соседние кубы и нехоженые системы.
 
-Порт идей EDEXO «Next boxel» на базе ``edhud.procgen`` и локального
-``SystemStore`` (что уже летали). Полного индекса био галактики нет —
-ранжируем по «целина»: меньше визитов в бокселе / ближе к текущей позиции.
+Важно: Stellar Forge создаёт в бокселе только часть serial’ов. Нельзя
+перечислять 0…N и подставлять имена в карту — многих систем не существует.
+Список для Worth строится из **реальных** систем EDSM (шар вокруг текущей),
+минус локальный ``SystemStore``. Procgen даёт только ярлык бокселя и XYZ.
 """
 from __future__ import annotations
 
@@ -10,6 +11,9 @@ import math
 from dataclasses import dataclass
 
 from . import procgen
+
+# радиус шара EDSM для «Next» (ly); EDSM sphere API max 100
+DEFAULT_HUNT_RADIUS_LY = 50.0
 
 
 @dataclass(frozen=True)
@@ -32,10 +36,8 @@ class BoxelRef:
 
     @property
     def label(self) -> str:
-        # буквенный код бокселя как в имени системы
         try:
             name = procgen.procedural_name(procgen.pack_id64(self.mc, self.xb, self.yb, self.zb, 0))
-            # "Sector AA-A a0-0" → сектор + box + mass
             parts = name.rsplit(" ", 2)
             if len(parts) == 3:
                 return f"{parts[0]} {parts[1]} {parts[2][0]}"
@@ -48,13 +50,13 @@ class BoxelRef:
 
 @dataclass(frozen=True)
 class BoxelSystem:
-    address: int
+    address: int | None
     name: str
     pos: tuple[float, float, float]
-    boxel: BoxelRef
+    boxel: BoxelRef | None
     distance_ly: float
     visited: bool
-    serial: int
+    serial: int | None = None
 
 
 def boxel_from_address(address: int | None) -> BoxelRef | None:
@@ -71,10 +73,166 @@ def boxel_from_address(address: int | None) -> BoxelRef | None:
     return BoxelRef(addr.mc, addr.xb, addr.yb, addr.zb)
 
 
-def _serial_limit(mc: int) -> int:
-    # разумный потолок перебора: у мелких бокселей систем мало
-    return min(48, 1 << min(3 * mc + 5, 10))
+def visited_addresses(store) -> set[int]:
+    """Адреса систем из локального кэша (уже летали / сканировали)."""
+    root = getattr(store, "root", None)
+    if root is None:
+        return set()
+    found: set[int] = set()
+    try:
+        for path in root.glob("*.json"):
+            try:
+                found.add(int(path.stem))
+            except ValueError:
+                continue
+    except OSError:
+        return set()
+    return found
 
+
+def visited_names(store) -> set[str]:
+    root = getattr(store, "root", None)
+    if root is None:
+        return set()
+    # индекс имён SystemStore, если уже построен
+    names = getattr(store, "_names", None)
+    if isinstance(names, dict) and names:
+        return set(names.keys())
+    find = getattr(store, "find_address", None)
+    if callable(find):
+        # форсируем построение индекса
+        try:
+            find("")
+        except Exception:
+            pass
+        names = getattr(store, "_names", None)
+        if isinstance(names, dict):
+            return set(names.keys())
+    return set()
+
+
+@dataclass(frozen=True)
+class BoxelHunt:
+    boxel: BoxelRef
+    distance_ly: float
+    systems: tuple[BoxelSystem, ...]
+    unvisited: int
+    visited: int
+
+    @property
+    def virgin_score(self) -> float:
+        total = self.unvisited + self.visited
+        if total <= 0:
+            return 0.0
+        share = self.unvisited / total
+        near = 1.0 / (1.0 + self.distance_ly / 200.0)
+        return share * near * (1.0 + 0.05 * self.unvisited)
+
+
+def hunt_boxels(
+    address: int | None,
+    pos: tuple[float, float, float] | None,
+    store,
+    *,
+    system_name: str | None = None,
+    radius_ly: float = DEFAULT_HUNT_RADIUS_LY,
+    limit_systems: int = 40,
+    ring: int = 1,  # noqa: ARG001 — совместимость со старым API
+) -> tuple[list[BoxelHunt], list[BoxelSystem]]:
+    """Реальные системы из EDSM-шара, не из выдуманных serial’ов бокселя."""
+    name = (system_name or "").strip()
+    if not name and not pos:
+        return [], []
+    visited_addr = visited_addresses(store)
+    visited_name = visited_names(store)
+    try:
+        if address is not None:
+            visited_addr.add(int(address))
+    except (TypeError, ValueError):
+        pass
+    if name:
+        visited_name.add(name.lower())
+
+    try:
+        from .sphere import fetch_sphere
+
+        hops = fetch_sphere(name or "Sol", float(radius_ly), center=pos, timeout=25.0)
+    except Exception:
+        return [], []
+
+    by_boxel: dict[tuple[int, int, int, int], list[BoxelSystem]] = {}
+    unvisited_flat: list[BoxelSystem] = []
+    origin = pos
+    if origin is None and hops:
+        origin = hops[0].pos
+
+    for hop in hops:
+        if getattr(hop, "returning", False):
+            continue
+        hop_name = (hop.name or "").strip()
+        if not hop_name:
+            continue
+        addr = hop.address
+        is_vis = False
+        if addr is not None and int(addr) in visited_addr:
+            is_vis = True
+        elif hop_name.lower() in visited_name:
+            is_vis = True
+        ref = boxel_from_address(addr)
+        dist = float(hop.from_center)
+        if origin is not None and hop.pos:
+            dist = math.dist(origin, hop.pos)
+        serial = None
+        if addr is not None:
+            try:
+                serial = procgen.decode_id64(int(addr)).n2
+            except ValueError:
+                serial = None
+        item = BoxelSystem(
+            address=int(addr) if addr is not None else None,
+            name=hop_name,
+            pos=hop.pos,
+            boxel=ref,
+            distance_ly=dist,
+            visited=is_vis,
+            serial=serial,
+        )
+        if ref is not None:
+            key = (ref.mc, ref.xb, ref.yb, ref.zb)
+            by_boxel.setdefault(key, []).append(item)
+        if not is_vis:
+            unvisited_flat.append(item)
+
+    hunts: list[BoxelHunt] = []
+    for (_mc, _xb, _yb, _zb), systems in by_boxel.items():
+        ref = systems[0].boxel
+        assert ref is not None
+        n_vis = sum(1 for s in systems if s.visited)
+        n_new = len(systems) - n_vis
+        center_dist = math.dist(origin, ref.center) if origin is not None else 0.0
+        hunts.append(
+            BoxelHunt(
+                boxel=ref,
+                distance_ly=center_dist,
+                systems=tuple(systems),
+                unvisited=n_new,
+                visited=n_vis,
+            )
+        )
+
+    hunts.sort(key=lambda h: h.virgin_score, reverse=True)
+    unvisited_flat.sort(key=lambda s: s.distance_ly)
+    return hunts, unvisited_flat[:limit_systems]
+
+
+def next_unvisited(systems: list[BoxelSystem]) -> BoxelSystem | None:
+    for system in systems:
+        if not system.visited:
+            return system
+    return None
+
+
+# --- низкоуровневое (тесты / отладка): адреса в бокселе ≠ существование в игре ---
 
 def systems_in_boxel(
     boxel: BoxelRef,
@@ -83,8 +241,8 @@ def systems_in_boxel(
     visited: set[int] | None = None,
     max_serial: int | None = None,
 ) -> list[BoxelSystem]:
-    """Системы бокселя serial=0..N с XYZ (assume empty parent)."""
-    limit = max_serial if max_serial is not None else _serial_limit(boxel.mc)
+    """Кандидаты serial=0…N. Не использовать для подсказок карты без проверки EDSM."""
+    limit = max_serial if max_serial is not None else min(8, 1 << min(3 * boxel.mc + 3, 6))
     seen = visited or set()
     out: list[BoxelSystem] = []
     for serial in range(limit):
@@ -112,108 +270,3 @@ def systems_in_boxel(
             )
         )
     return out
-
-
-def neighboring_boxels(boxel: BoxelRef, *, ring: int = 1) -> list[BoxelRef]:
-    """Соседние боксели того же mass-code (куб 3³ при ring=1), включая себя."""
-    found: list[BoxelRef] = []
-    for dx in range(-ring, ring + 1):
-        for dy in range(-ring, ring + 1):
-            for dz in range(-ring, ring + 1):
-                xb, yb, zb = boxel.xb + dx, boxel.yb + dy, boxel.zb + dz
-                if xb < 0 or yb < 0 or zb < 0:
-                    continue
-                try:
-                    procgen.pack_id64(boxel.mc, xb, yb, zb, 0)
-                except ValueError:
-                    continue
-                found.append(BoxelRef(boxel.mc, xb, yb, zb))
-    return found
-
-
-def visited_addresses(store) -> set[int]:
-    """Адреса систем из локального кэша (уже летали / сканировали)."""
-    root = getattr(store, "root", None)
-    if root is None:
-        return set()
-    found: set[int] = set()
-    try:
-        for path in root.glob("*.json"):
-            try:
-                found.add(int(path.stem))
-            except ValueError:
-                continue
-    except OSError:
-        return set()
-    return found
-
-
-@dataclass(frozen=True)
-class BoxelHunt:
-    boxel: BoxelRef
-    distance_ly: float
-    systems: tuple[BoxelSystem, ...]
-    unvisited: int
-    visited: int
-
-    @property
-    def virgin_score(self) -> float:
-        """Выше = интереснее для first footfall (много нехоженых, близко)."""
-        total = self.unvisited + self.visited
-        if total <= 0:
-            return 0.0
-        share = self.unvisited / total
-        # штраф за дальность: 0 ly → 1.0, 500 ly → ~0.3
-        near = 1.0 / (1.0 + self.distance_ly / 200.0)
-        return share * near * (1.0 + 0.05 * self.unvisited)
-
-
-def hunt_boxels(
-    address: int | None,
-    pos: tuple[float, float, float] | None,
-    store,
-    *,
-    ring: int = 1,
-    limit_systems: int = 40,
-) -> tuple[list[BoxelHunt], list[BoxelSystem]]:
-    """Соседние боксели + плоский список ближайших нехоженых систем."""
-    boxel = boxel_from_address(address)
-    if boxel is None:
-        return [], []
-    origin = pos or boxel.center
-    visited = visited_addresses(store)
-    # текущий address тоже «посещён»
-    try:
-        visited.add(int(address))  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        pass
-
-    hunts: list[BoxelHunt] = []
-    unvisited_flat: list[BoxelSystem] = []
-    for ref in neighboring_boxels(boxel, ring=ring):
-        systems = systems_in_boxel(ref, origin=origin, visited=visited)
-        if not systems:
-            continue
-        n_vis = sum(1 for s in systems if s.visited)
-        n_new = len(systems) - n_vis
-        dist = math.dist(origin, ref.center)
-        hunt = BoxelHunt(
-            boxel=ref,
-            distance_ly=dist,
-            systems=tuple(systems),
-            unvisited=n_new,
-            visited=n_vis,
-        )
-        hunts.append(hunt)
-        unvisited_flat.extend(s for s in systems if not s.visited)
-
-    hunts.sort(key=lambda h: h.virgin_score, reverse=True)
-    unvisited_flat.sort(key=lambda s: s.distance_ly)
-    return hunts, unvisited_flat[:limit_systems]
-
-
-def next_unvisited(systems: list[BoxelSystem]) -> BoxelSystem | None:
-    for system in systems:
-        if not system.visited:
-            return system
-    return None

@@ -2,15 +2,16 @@
 import subprocess
 import sys
 
-VERSION = "1.10.1"
+VERSION = "1.10.2"
 
-NOTES = """**1.10.1: Sphere Route → Route при гиперджампе**
+NOTES = """**1.10.2: Worth Next — только реальные системы EDSM**
 
-- Если открыта вкладка Sphere Route, зарядка/StartJump гиперпрыжка
-  снова переключает сводку на Route (раньше UI мог залипнуть на Sphere,
-  когда модель уже считала view_tab=route).
+- Вкладка Worth больше не предлагает выдуманные serial’ы бокселя
+  (типа Coetls PU-N b39-15), которых нет на карте галактики.
+- Next / список целины: системы из EDSM sphere (~50 ly) минус локальный кэш.
+- Имена можно копировать в карту — они существуют в каталоге.
 
-Version 1.10.1."""
+Version 1.10.2."""
 
 ASSETS = [
     rf"dist\EDHUD-portable-{VERSION}.zip",

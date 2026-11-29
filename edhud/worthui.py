@@ -1,6 +1,7 @@
 """Вкладка Worth: triage био в системе + охота по соседним бокселям."""
 from __future__ import annotations
 
+import threading
 import tkinter as tk
 from tkinter import ttk
 from typing import Callable
@@ -40,6 +41,8 @@ class WorthTab:
         self._boxel_systems: list = []
         self._hunts: list = []
         self._next: boxels.BoxelSystem | None = None
+        self._hunt_busy = False
+        self._hunt_token = 0
 
         self.frame = ttk.Frame(parent, style="ED.TFrame", padding=8)
         self._build()
@@ -190,60 +193,97 @@ class WorthTab:
             self.body_tree.selection_set(self._body_rows[0][0])
             self._show_species(self._body_rows[0][2])
 
-        # боксели
-        if self.store is not None and state.system.address:
-            hunts, unvisited = boxels.hunt_boxels(
-                state.system.address,
-                state.system.star_pos,
-                self.store,
-                ring=1,
-                limit_systems=40,
+        # боксели / Next — только реальные системы из EDSM (в фоне)
+        self._start_hunt(state)
+
+    def _start_hunt(self, state: GameState) -> None:
+        if self.store is None or not (state.system.name or state.system.star_pos):
+            self.lbl_next.configure(text=t("worth.hunt_need_system"))
+            return
+        self._hunt_token += 1
+        token = self._hunt_token
+        self._hunt_busy = True
+        self.lbl_next.configure(text=t("worth.hunt_loading"))
+        name = state.system.name
+        address = state.system.address
+        pos = state.system.star_pos
+        store = self.store
+
+        def work() -> None:
+            error = None
+            hunts: list = []
+            unvisited: list = []
+            try:
+                hunts, unvisited = boxels.hunt_boxels(
+                    address,
+                    pos,
+                    store,
+                    system_name=name,
+                    radius_ly=boxels.DEFAULT_HUNT_RADIUS_LY,
+                    limit_systems=40,
+                )
+            except Exception as exc:  # noqa: BLE001
+                error = str(exc)
+            self.frame.after(0, lambda: self._apply_hunt(token, hunts, unvisited, error))
+
+        threading.Thread(target=work, name="edhud-worth-hunt", daemon=True).start()
+
+    def _apply_hunt(self, token: int, hunts: list, unvisited: list, error: str | None) -> None:
+        if token != self._hunt_token:
+            return
+        self._hunt_busy = False
+        self._clear_tree(self.boxel_tree)
+        self._hunts = hunts
+        self._boxel_systems = unvisited
+        self._next = boxels.next_unvisited(unvisited)
+        if error:
+            self.lbl_next.configure(text=t("worth.hunt_error", err=error[:80]))
+            return
+        if self._next is not None:
+            self.lbl_next.configure(
+                text=t(
+                    "worth.next",
+                    name=self._next.name,
+                    ly=f"{self._next.distance_ly:.1f}",
+                )
             )
-            self._hunts = hunts
-            self._boxel_systems = unvisited
-            self._next = boxels.next_unvisited(unvisited)
-            if self._next is not None:
-                self.lbl_next.configure(
-                    text=t(
-                        "worth.next",
-                        name=self._next.name,
-                        ly=f"{self._next.distance_ly:.1f}",
-                    )
+        elif hunts:
+            best = hunts[0]
+            self.lbl_next.configure(
+                text=t(
+                    "worth.best_boxel",
+                    boxel=best.boxel.label,
+                    n=best.unvisited,
+                    ly=f"{best.distance_ly:.0f}",
                 )
-            elif hunts:
-                best = hunts[0]
-                self.lbl_next.configure(
-                    text=t(
-                        "worth.best_boxel",
-                        boxel=best.boxel.label,
-                        n=best.unvisited,
-                        ly=f"{best.distance_ly:.0f}",
-                    )
-                )
-            for system in unvisited:
+            )
+        else:
+            self.lbl_next.configure(text=t("worth.hunt_empty"))
+
+        for system in unvisited:
+            boxel_label = system.boxel.label if system.boxel is not None else "—"
+            self.boxel_tree.insert(
+                "",
+                "end",
+                values=(
+                    system.name,
+                    f"{system.distance_ly:.1f}",
+                    boxel_label,
+                    t("worth.new"),
+                ),
+            )
+        if not unvisited:
+            for hunt in hunts[:12]:
                 self.boxel_tree.insert(
                     "",
                     "end",
                     values=(
-                        system.name,
-                        f"{system.distance_ly:.1f}",
-                        system.boxel.label,
-                        t("worth.new"),
+                        hunt.boxel.label,
+                        f"{hunt.distance_ly:.0f}",
+                        f"{hunt.unvisited}/{hunt.unvisited + hunt.visited}",
+                        t("worth.boxel_row"),
                     ),
                 )
-            if not unvisited:
-                # показать хотя бы сводку бокселей
-                for hunt in hunts[:12]:
-                    self.boxel_tree.insert(
-                        "",
-                        "end",
-                        values=(
-                            hunt.boxel.label,
-                            f"{hunt.distance_ly:.0f}",
-                            f"{hunt.unvisited}/{hunt.unvisited + hunt.visited}",
-                            t("worth.boxel_row"),
-                        ),
-                    )
 
     def _show_species(self, worth: bio.BioWorth) -> None:
         if not worth.species:

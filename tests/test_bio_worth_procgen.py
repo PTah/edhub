@@ -163,6 +163,32 @@ class BoxelHuntTests(unittest.TestCase):
         self.assertGreaterEqual(len(systems), 1)
         self.assertTrue(any(s.address == 1765671374 or s.serial == 0 for s in systems))
 
+    def test_hunt_does_not_invent_when_edsm_unavailable(self):
+        """Без сети hunt не должен подсовывать выдуманные serial’ы."""
+        from edhud import boxels
+        from edhud.store import SystemStore
+
+        class _Boom:
+            def __call__(self, *args, **kwargs):
+                raise RuntimeError("offline")
+
+        import edhud.sphere as sphere_mod
+
+        original = sphere_mod.fetch_sphere
+        sphere_mod.fetch_sphere = _Boom()  # type: ignore[assignment]
+        try:
+            store = SystemStore(root=None)
+            hunts, unvisited = boxels.hunt_boxels(
+                1765671374,
+                (812.0, 217.0, 12379.0),
+                store,
+                system_name="Synookio FG-Y g26",
+            )
+            self.assertEqual(hunts, [])
+            self.assertEqual(unvisited, [])
+        finally:
+            sphere_mod.fetch_sphere = original  # type: ignore[assignment]
+
 
 if __name__ == "__main__":
     unittest.main()
