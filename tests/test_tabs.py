@@ -133,6 +133,35 @@ class ManualTabTests(unittest.TestCase):
         w.win.update()
         self.assertEqual(w.nb.select(), str(w.tab_bodies))
 
+    def test_sphere_after_route_still_switches_on_fsd_charge(self):
+        """Регрессия: после Route→Sphere _tab_view=route и ранний return залипал на Sphere."""
+        w = self.window
+        w.update_state(self.state)
+        w.win.update()
+        # сначала модель уже на Route (как после «В маршрут» / прошлого прыжка)
+        self.state.view_tab = "route"
+        w.update_state(self.state)
+        w.win.update()
+        self.assertEqual(w.nb.select(), str(w.tab_route))
+        # пользователь открыл Sphere
+        w.nb.select(w.tab_sphere)
+        w.win.update()
+        w._on_tab_changed()
+        self.assertEqual(w._shown_tab, "sphere")
+        self.assertEqual(w._tab_view, "route")
+        # зарядка гиперпрыжка в другую систему
+        self.state.apply_status(
+            {
+                "Flags": 1 << 17,
+                "Destination": {"System": 9, "Body": 0, "Name": "Far"},
+            }
+        )
+        w.update_state(self.state)
+        w.win.update()
+        self.assertEqual(self.state.view_tab, "route")
+        self.assertEqual(w.nb.select(), str(w.tab_route))
+        self.assertEqual(w._shown_tab, "route")
+
 
 if __name__ == "__main__":
     unittest.main()

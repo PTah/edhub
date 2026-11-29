@@ -1929,8 +1929,10 @@ class MainWindow:
     def _apply_tab(self, state: GameState) -> None:
         """Прыжок → Route; прибытие → Bodies. Sphere не держит вкладку.
 
-        Добыча/Пояса могут остаться в той же системе, пока нет прыжка и модель
-        не требует Route (зарядка / StartJump / «В маршрут»).
+        Добыча/Пояса/Worth могут остаться в той же системе, пока нет прыжка и
+        модель не требует Route (зарядка / StartJump / «В маршрут»).
+        Sphere при гиперджампе всегда уступает Route — даже если модель уже
+        считала view_tab=route (ранний return по _tab_view иначе залипал).
         """
         tab = state.view_tab if state.view_tab in ("route", "bodies") else "bodies"
         address = state.system.address
@@ -1939,7 +1941,8 @@ class MainWindow:
             self._shown_tab = "ext"
             self._tab_address, self._tab_view = address, tab
             return
-        if address == self._tab_address and tab == self._tab_view:
+        # _tab_view мог остаться «route», а UI — на Sphere: смотрим и _shown_tab
+        if address == self._tab_address and tab == self._tab_view and self._shown_tab == tab:
             return
         # старт прыжка / явный Route / смена системы — всегда слушаем модель
         travel = bool(state.jumping_away) or tab == "route" or address != self._tab_address
