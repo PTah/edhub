@@ -193,7 +193,7 @@ class WorthTab:
             self.body_tree.selection_set(self._body_rows[0][0])
             self._show_species(self._body_rows[0][2])
 
-        # боксели / Next — 0…max(Spansh/кэш), имена procgen (в фоне)
+        # Next — только системы из Spansh sphere (как SectorScanner)
         self._start_hunt(state)
 
     def _start_hunt(self, state: GameState) -> None:

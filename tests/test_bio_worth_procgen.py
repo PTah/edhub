@@ -163,8 +163,8 @@ class BoxelHuntTests(unittest.TestCase):
         self.assertGreaterEqual(len(systems), 1)
         self.assertTrue(any(s.address == 1765671374 or s.serial == 0 for s in systems))
 
-    def test_hunt_offline_uses_current_serial_only(self):
-        """Без сети — только 0…n2 текущей системы (Forge), без serial’ов выше max."""
+    def test_hunt_offline_does_not_invent(self):
+        """Без сети hunt не подставляет выдуманные serial’ы."""
         from edhud import boxels, remote
         from edhud.store import SystemStore
 
@@ -177,37 +177,65 @@ class BoxelHuntTests(unittest.TestCase):
         try:
             store = SystemStore(root=None)
             hunts, unvisited = boxels.hunt_boxels(
-                1765671374,  # Synookio FG-Y g26 → n2=26
+                1765671374,
                 (812.0, 217.0, 12379.0),
                 store,
                 system_name="Synookio FG-Y g26",
             )
-            self.assertEqual(len(hunts), 1)
-            # 0…26 минус текущая посещённая → 26 целины, все serial ≤ 26
-            self.assertEqual(hunts[0].visited, 1)
-            self.assertEqual(hunts[0].unvisited, 26)
-            self.assertTrue(all(s.serial is not None and s.serial <= 26 for s in unvisited))
-            self.assertFalse(any(s.name.endswith(" g27") for s in unvisited))
+            self.assertEqual(hunts, [])
+            self.assertEqual(unvisited, [])
         finally:
             remote._http_json = original  # type: ignore[assignment]
 
-    def test_systems_for_boxel_never_above_max(self):
-        from edhud import boxels
+    def test_hunt_uses_only_spansh_rows(self):
+        """Next строится только из ответа Spansh, без доп. serial’ов."""
+        from edhud import boxels, remote
+        from edhud.store import SystemStore
 
-        ref = boxels.boxel_from_address(1765671374)
-        assert ref is not None
-        systems = boxels._systems_for_boxel(
-            ref,
-            {0, 3, 5},
-            {0, 5},
-            origin=None,
-            visited_addr=set(),
-            visited_name=set(),
-        )
-        serials = [s.serial for s in systems]
-        self.assertEqual(serials, list(range(6)))
-        self.assertTrue(systems[1].known_to_spansh is False)  # дыра
-        self.assertTrue(systems[5].known_to_spansh is True)
+        original = remote._http_json
+        calls = {"n": 0}
+
+        def _fake(url, timeout=10.0, payload=None):  # noqa: ARG001
+            calls["n"] += 1
+            if "search/save" in str(url):
+                return {"search_reference": "11111111-1111-1111-1111-111111111111"}
+            if "search/recall" in str(url):
+                return {
+                    "search_reference": "11111111-1111-1111-1111-111111111111",
+                    "count": 2,
+                    "from": 0,
+                    "size": 50,
+                    "results": [
+                        {
+                            "name": "Synookio FG-Y g26",
+                            "id64": 1765671374,
+                            "coords": {"x": 812.0, "y": 217.0, "z": 12379.0},
+                        },
+                        {
+                            "name": "Synookio FG-Y g19",
+                            "id64": 1295909326,
+                            "coords": {"x": 820.0, "y": 220.0, "z": 12380.0},
+                        },
+                    ],
+                }
+            return None
+
+        remote._http_json = _fake  # type: ignore[assignment]
+        try:
+            store = SystemStore(root=None)
+            hunts, unvisited = boxels.hunt_boxels(
+                1765671374,
+                (812.0, 217.0, 12379.0),
+                store,
+                system_name="Synookio FG-Y g26",
+            )
+            self.assertEqual(len(unvisited), 1)
+            self.assertEqual(unvisited[0].name, "Synookio FG-Y g19")
+            self.assertTrue(all(s.known_to_spansh for s in unvisited))
+            self.assertGreaterEqual(len(hunts), 1)
+            self.assertGreaterEqual(calls["n"], 2)
+        finally:
+            remote._http_json = original  # type: ignore[assignment]
 
 
 if __name__ == "__main__":

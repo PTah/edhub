@@ -1,11 +1,10 @@
-"""Охота по бокселям: только системы, которые реально существуют в Stellar Forge.
+"""Охота рядом: только системы, которые реально отдаёт Spansh.
 
-Правило (как у SrvSurvey / EDAstro): serial’ы в бокселе идут 0…N непрерывно.
-Если известен хотя бы один serial (мы в системе, локальный кэш, Spansh), то
-``max(known)`` задаёт верхнюю границу — все ``0…max`` существуют в игре.
-Имена/XYZ — через procgen; «целина» = нет в локальном кэше.
+Как SectorScanner 0.7.x: шар вокруг текущих XYZ через
+``/api/systems/search/save`` + постраничный ``recall/{uuid}``.
+Имена/id64 — из ответа Spansh; выдуманных serial’ов нет.
 
-Нельзя перечислять serial’ы выше известного max — таких систем может не быть.
+«Целина» = система есть в Spansh, но нет в локальном кэше EDHUD.
 """
 from __future__ import annotations
 
@@ -15,8 +14,11 @@ from dataclasses import dataclass
 
 from . import procgen
 
-DEFAULT_HUNT_RADIUS_LY = 80.0
-_SPANSH_SYSTEMS = "https://spansh.co.uk/api/systems/search"
+DEFAULT_HUNT_RADIUS_LY = 50.0
+PAGE_SIZE = 50
+MAX_SYSTEMS = 500
+_SPANSH_SAVE = "https://spansh.co.uk/api/systems/search/save"
+_SPANSH_RECALL = "https://spansh.co.uk/api/systems/search/recall/"
 _NAME_RE = re.compile(
     r"^(?P<sector>.+?)\s+(?P<letters>[A-Za-z]{2}-[A-Za-z])\s+"
     r"(?P<mass>[a-h])(?:(?P<n1>\d+)-)?(?P<n2>\d+)$",
@@ -44,7 +46,6 @@ class BoxelRef:
 
     @property
     def prefix(self) -> str:
-        """Префикс имени без serial: ``Sector AA-A b`` или ``Sector AA-A b12-``."""
         try:
             name0 = procgen.procedural_name(procgen.pack_id64(self.mc, self.xb, self.yb, self.zb, 0))
         except (ValueError, OSError):
@@ -80,7 +81,7 @@ class BoxelSystem:
     distance_ly: float
     visited: bool
     serial: int | None = None
-    known_to_spansh: bool = False
+    known_to_spansh: bool = True
 
 
 def parse_system_name(name: str) -> tuple[str, str, str, int, int] | None:
@@ -155,93 +156,6 @@ def visited_names(store) -> set[str]:
     return set()
 
 
-def _known_serials_from_store(store, boxel: BoxelRef) -> set[int]:
-    """Serial’ы этого бокселя из локального кэша (файлы id64)."""
-    found: set[int] = set()
-    root = getattr(store, "root", None)
-    if root is None:
-        return found
-    try:
-        paths = list(root.glob("*.json"))
-    except OSError:
-        return found
-    for path in paths:
-        try:
-            address = int(path.stem)
-            addr = procgen.decode_id64(address)
-        except (ValueError, OSError):
-            continue
-        if addr.mc == boxel.mc and addr.xb == boxel.xb and addr.yb == boxel.yb and addr.zb == boxel.zb:
-            found.add(addr.n2)
-    return found
-
-
-def _spansh_boxel_systems(prefix: str, *, timeout: float = 12.0) -> list[dict]:
-    """Системы Spansh с именем ``prefix*`` (как SrvSurvey getBoxelSystems)."""
-    from .remote import _http_json
-
-    query = prefix if prefix.endswith("*") else f"{prefix}*"
-    out: list[dict] = []
-    page = 0
-    size = 200
-    # боксель редко >200 систем; 2 страницы + короткий timeout — UI не висит
-    while page < 2:
-        payload = {
-            "filters": {"name": {"value": query}},
-            "sort": [{"name": {"direction": "asc"}}],
-            "size": size,
-            "page": page,
-        }
-        data = _http_json(_SPANSH_SYSTEMS, timeout=timeout, payload=payload)
-        if not isinstance(data, dict):
-            break
-        rows = data.get("results")
-        if not isinstance(rows, list) or not rows:
-            break
-        out.extend(row for row in rows if isinstance(row, dict))
-        count = int(data.get("count") or 0)
-        if len(out) >= count or len(rows) < size:
-            break
-        page += 1
-    return out
-
-
-def _serials_from_spansh_rows(rows: list[dict], boxel: BoxelRef) -> set[int]:
-    """Serial’ы, принадлежащие этому бокселю (по id64 или разбору имени)."""
-    found: set[int] = set()
-    prefix = boxel.prefix.rstrip("-").lower()
-    for row in rows:
-        serial = None
-        raw_id = row.get("id64") or row.get("id")
-        if raw_id is not None:
-            try:
-                addr = procgen.decode_id64(int(raw_id))
-                if (
-                    addr.mc == boxel.mc
-                    and addr.xb == boxel.xb
-                    and addr.yb == boxel.yb
-                    and addr.zb == boxel.zb
-                ):
-                    serial = addr.n2
-            except (TypeError, ValueError):
-                serial = None
-        if serial is None:
-            name = str(row.get("name") or "").strip()
-            parsed = parse_system_name(name)
-            if parsed is None:
-                continue
-            sector, letters, mass, n1, n2 = parsed
-            name_prefix = f"{sector} {letters} {mass}" + (f"{n1}-" if n1 else "")
-            if name_prefix.rstrip("-").lower() != prefix and not name.lower().startswith(prefix):
-                # мягкая проверка: начинается с префикса бокселя
-                if not name.lower().startswith(boxel.prefix.lower()):
-                    continue
-            serial = n2
-        if serial is not None:
-            found.add(int(serial))
-    return found
-
-
 @dataclass(frozen=True)
 class BoxelHunt:
     boxel: BoxelRef
@@ -260,82 +174,129 @@ class BoxelHunt:
         return share * near * (1.0 + 0.05 * self.unvisited)
 
 
-def _systems_for_boxel(
-    boxel: BoxelRef,
-    known_serials: set[int],
-    spansh_serials: set[int],
-    *,
-    origin: tuple[float, float, float] | None,
-    visited_addr: set[int],
-    visited_name: set[str],
-) -> list[BoxelSystem]:
-    """Все serial 0…max(known) — они существуют; coords/имя из procgen."""
-    if not known_serials:
-        return []
-    max_n = max(known_serials)
-    out: list[BoxelSystem] = []
-    for serial in range(max_n + 1):
+def _row_pos(row: dict) -> tuple[float, float, float] | None:
+    coords = row.get("coords") or row.get("coordinates")
+    if isinstance(coords, dict):
         try:
-            id64 = procgen.pack_id64(boxel.mc, boxel.xb, boxel.yb, boxel.zb, serial)
-        except ValueError:
-            break
-        pos = procgen.position_from_id64(id64, assume_empty_parent=True)
-        if pos is None:
-            # без XYZ всё равно имя валидно для карты
-            pos = boxel.center
-        try:
-            name = procgen.procedural_name(id64)
-        except (ValueError, OSError):
-            continue
-        dist = math.dist(origin, pos) if origin is not None else 0.0
-        is_vis = id64 in visited_addr or name.lower() in visited_name
-        out.append(
-            BoxelSystem(
-                address=id64,
-                name=name,
-                pos=(float(pos[0]), float(pos[1]), float(pos[2])),
-                boxel=boxel,
-                distance_ly=dist,
-                visited=is_vis,
-                serial=serial,
-                known_to_spansh=serial in spansh_serials,
-            )
-        )
-    return out
+            return (float(coords["x"]), float(coords["y"]), float(coords["z"]))
+        except (KeyError, TypeError, ValueError):
+            pass
+    try:
+        return (float(row["x"]), float(row["y"]), float(row["z"]))
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
-def _spansh_near(
+def _spansh_sphere(
     origin: tuple[float, float, float],
     radius_ly: float,
     *,
     timeout: float = 12.0,
 ) -> list[dict]:
-    """Системы Spansh в шаре (для соседних бокселей)."""
+    """Системы Spansh в шаре — как SectorScanner ``spansh_sphere`` (save+recall)."""
     from .remote import _http_json
 
+    payload = {
+        "filters": {"distance": {"min": "0", "max": str(int(math.ceil(radius_ly)))}},
+        "sort": [{"distance": {"direction": "asc"}}],
+        "size": PAGE_SIZE,
+        "page": 0,
+        "reference_coords": {"x": origin[0], "y": origin[1], "z": origin[2]},
+    }
+    saved = _http_json(_SPANSH_SAVE, timeout=timeout, payload=payload)
+    if not isinstance(saved, dict):
+        return []
+    token = saved.get("search_reference")
+    if not isinstance(token, str) or not re.fullmatch(r"[0-9a-fA-F-]{36}", token):
+        return []
+
     out: list[dict] = []
+    seen: set[str] = set()
+    total: int | None = None
     page = 0
-    size = 200
-    while page < 2:
-        payload = {
-            "filters": {"distance": {"min": "0", "max": str(int(math.ceil(radius_ly)))}},
-            "sort": [{"distance": {"direction": "asc"}}],
-            "size": size,
-            "page": page,
-            "reference_coords": {"x": origin[0], "y": origin[1], "z": origin[2]},
-        }
-        data = _http_json(_SPANSH_SYSTEMS, timeout=timeout, payload=payload)
+    while page * PAGE_SIZE < MAX_SYSTEMS:
+        url = f"{_SPANSH_RECALL}{token}?page={page}&size={PAGE_SIZE}"
+        data = _http_json(url, timeout=timeout)
         if not isinstance(data, dict):
             break
-        rows = data.get("results")
-        if not isinstance(rows, list) or not rows:
+        if data.get("search_reference") not in (None, token):
             break
-        out.extend(row for row in rows if isinstance(row, dict))
-        count = int(data.get("count") or 0)
-        if len(out) >= count or len(rows) < size:
+        rows = data.get("results")
+        if not isinstance(rows, list):
+            break
+        count = data.get("count")
+        try:
+            count_i = int(count) if count is not None else None
+        except (TypeError, ValueError):
+            count_i = None
+        if total is None:
+            total = count_i
+        elif count_i is not None and count_i != total:
+            break
+        if not rows:
+            break
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            key = str(row.get("id64") or row.get("id") or row.get("name") or "")
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            out.append(row)
+            if len(out) >= MAX_SYSTEMS:
+                return out
+        if total is not None and len(out) >= total:
+            break
+        if len(rows) < PAGE_SIZE:
             break
         page += 1
     return out
+
+
+def _system_from_row(
+    row: dict,
+    *,
+    origin: tuple[float, float, float],
+    visited_addr: set[int],
+    visited_name: set[str],
+) -> BoxelSystem | None:
+    name = str(row.get("name") or row.get("systemName") or "").strip()
+    if not name:
+        return None
+    address: int | None = None
+    serial: int | None = None
+    boxel: BoxelRef | None = None
+    raw_id = row.get("id64") or row.get("id")
+    if raw_id is not None:
+        try:
+            address = int(raw_id)
+            addr = procgen.decode_id64(address)
+            serial = addr.n2
+            boxel = BoxelRef(addr.mc, addr.xb, addr.yb, addr.zb)
+        except (TypeError, ValueError):
+            address = None
+    pos = _row_pos(row)
+    if pos is None and address is not None:
+        pos = procgen.position_from_id64(address, assume_empty_parent=True)
+    if pos is None:
+        return None
+    if boxel is None:
+        parsed = parse_system_name(name)
+        if parsed is not None and address is None:
+            # без id64 боксель не надёжен — оставляем None
+            pass
+    dist = math.dist(origin, pos)
+    is_vis = (address is not None and address in visited_addr) or name.lower() in visited_name
+    return BoxelSystem(
+        address=address,
+        name=name,
+        pos=(float(pos[0]), float(pos[1]), float(pos[2])),
+        boxel=boxel,
+        distance_ly=dist,
+        visited=is_vis,
+        serial=serial,
+        known_to_spansh=True,
+    )
 
 
 def hunt_boxels(
@@ -348,11 +309,16 @@ def hunt_boxels(
     limit_systems: int = 40,
     ring: int = 1,
 ) -> tuple[list[BoxelHunt], list[BoxelSystem]]:
-    """Боксели: 0…max(известных serial) — точное правило Forge + Spansh/кэш."""
-    boxel = boxel_from_address(address)
-    if boxel is None:
-        return [], []
-    origin = pos or boxel.center
+    """Соседние системы из Spansh-шара (как SectorScanner), минус локальный кэш."""
+    del ring  # совместимость сигнатуры; группировка по бокселю из ответа
+    if pos is None:
+        boxel = boxel_from_address(address)
+        if boxel is None:
+            return [], []
+        origin = boxel.center
+    else:
+        origin = pos
+
     visited_addr = visited_addresses(store)
     visited_name = visited_names(store)
     try:
@@ -363,86 +329,50 @@ def hunt_boxels(
     if system_name:
         visited_name.add(system_name.strip().lower())
 
-    # serial’ы по бокселям: локальный кэш + текущая система
-    known_map: dict[tuple[int, int, int, int], set[int]] = {}
-    spansh_map: dict[tuple[int, int, int, int], set[int]] = {}
-
-    def _key(ref: BoxelRef) -> tuple[int, int, int, int]:
-        return (ref.mc, ref.xb, ref.yb, ref.zb)
-
-    for ref in neighboring_boxels(boxel, ring=ring):
-        known_map[_key(ref)] = _known_serials_from_store(store, ref)
-
-    if address is not None:
-        try:
-            cur = procgen.decode_id64(int(address))
-            known_map.setdefault((cur.mc, cur.xb, cur.yb, cur.zb), set()).add(cur.n2)
-        except (TypeError, ValueError):
-            pass
-
-    # 1) полный список текущего бокселя с Spansh prefix*
     try:
-        rows = _spansh_boxel_systems(boxel.prefix)
-        serials = _serials_from_spansh_rows(rows, boxel)
-        spansh_map[_key(boxel)] = set(serials)
-        known_map.setdefault(_key(boxel), set()).update(serials)
+        rows = _spansh_sphere(origin, float(radius_ly))
     except Exception:
-        pass
+        return [], []
 
-    # 2) соседние боксели — один шар Spansh, группируем по id64
-    try:
-        near_rows = _spansh_near(origin, float(radius_ly))
-        for row in near_rows:
-            raw_id = row.get("id64") or row.get("id")
-            if raw_id is None:
-                continue
-            try:
-                addr = procgen.decode_id64(int(raw_id))
-            except (TypeError, ValueError):
-                continue
-            key = (addr.mc, addr.xb, addr.yb, addr.zb)
-            spansh_map.setdefault(key, set()).add(addr.n2)
-            known_map.setdefault(key, set()).add(addr.n2)
-    except Exception:
-        pass
-
-    hunts: list[BoxelHunt] = []
-    unvisited_flat: list[BoxelSystem] = []
-    for key, known in known_map.items():
-        if not known:
-            continue
-        ref = BoxelRef(*key)
-        center_dist = math.dist(origin, ref.center)
-        if center_dist > float(radius_ly) + ref.size_ly and ref != boxel:
-            continue
-        spansh_serials = spansh_map.get(key, set())
-        systems = _systems_for_boxel(
-            ref,
-            known,
-            spansh_serials,
+    systems: list[BoxelSystem] = []
+    for row in rows:
+        system = _system_from_row(
+            row,
             origin=origin,
             visited_addr=visited_addr,
             visited_name=visited_name,
         )
-        if not systems:
+        if system is not None:
+            systems.append(system)
+
+    by_boxel: dict[tuple[int, int, int, int] | None, list[BoxelSystem]] = {}
+    for system in systems:
+        key = None
+        if system.boxel is not None:
+            key = (system.boxel.mc, system.boxel.xb, system.boxel.yb, system.boxel.zb)
+        by_boxel.setdefault(key, []).append(system)
+
+    hunts: list[BoxelHunt] = []
+    for key, group in by_boxel.items():
+        if key is None:
             continue
-        n_vis = sum(1 for s in systems if s.visited)
-        n_new = len(systems) - n_vis
+        ref = BoxelRef(*key)
+        n_vis = sum(1 for s in group if s.visited)
+        n_new = len(group) - n_vis
         hunts.append(
             BoxelHunt(
                 boxel=ref,
-                distance_ly=center_dist,
-                systems=tuple(systems),
+                distance_ly=math.dist(origin, ref.center),
+                systems=tuple(sorted(group, key=lambda s: s.distance_ly)),
                 unvisited=n_new,
                 visited=n_vis,
             )
         )
-        unvisited_flat.extend(s for s in systems if not s.visited)
-
     hunts.sort(key=lambda h: h.virgin_score, reverse=True)
-    # дыры в каталоге Spansh раньше — их нет у других командиров, но они есть в игре
-    unvisited_flat.sort(key=lambda s: (s.known_to_spansh, s.distance_ly))
-    return hunts, unvisited_flat[:limit_systems]
+
+    unvisited = [s for s in systems if not s.visited]
+    unvisited.sort(key=lambda s: s.distance_ly)
+    return hunts, unvisited[:limit_systems]
 
 
 def next_unvisited(systems: list[BoxelSystem]) -> BoxelSystem | None:
@@ -461,11 +391,28 @@ def systems_in_boxel(
     max_serial: int | None = None,
 ) -> list[BoxelSystem]:
     limit = max_serial if max_serial is not None else 3
-    return _systems_for_boxel(
-        boxel,
-        set(range(limit)),
-        set(),
-        origin=origin,
-        visited_addr=visited or set(),
-        visited_name=set(),
-    )
+    out: list[BoxelSystem] = []
+    for serial in range(limit):
+        try:
+            id64 = procgen.pack_id64(boxel.mc, boxel.xb, boxel.yb, boxel.zb, serial)
+        except ValueError:
+            break
+        pos = procgen.position_from_id64(id64, assume_empty_parent=True) or boxel.center
+        try:
+            name = procgen.procedural_name(id64)
+        except (ValueError, OSError):
+            continue
+        dist = math.dist(origin, pos) if origin is not None else 0.0
+        out.append(
+            BoxelSystem(
+                address=id64,
+                name=name,
+                pos=(float(pos[0]), float(pos[1]), float(pos[2])),
+                boxel=boxel,
+                distance_ly=dist,
+                visited=id64 in (visited or set()),
+                serial=serial,
+                known_to_spansh=False,
+            )
+        )
+    return out

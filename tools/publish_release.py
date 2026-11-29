@@ -2,14 +2,15 @@
 import subprocess
 import sys
 
-VERSION = "1.10.4"
+VERSION = "1.10.5"
 
-NOTES = """**1.10.4: быстрее Worth Next (Spansh)**
+NOTES = """**1.10.5: Worth Next как SectorScanner — только Spansh**
 
-- Ограничены страницы/таймаут Spansh (~до 12 с на запрос, 1–2 страницы).
-- UI не зависает на «Loading…» минутами при медленной сети.
+- Список Next берётся из Spansh sphere (`search/save` + `recall`),
+  без выдуманных serial’ов бокселя.
+- Имена/id64 — из ответа Spansh; целина = нет в локальном кэше EDHUD.
 
-Version 1.10.4."""
+Version 1.10.5."""
 
 ASSETS = [
     rf"dist\EDHUD-portable-{VERSION}.zip",
