@@ -187,55 +187,65 @@ class BoxelHuntTests(unittest.TestCase):
         finally:
             remote._http_json = original  # type: ignore[assignment]
 
-    def test_hunt_uses_only_spansh_rows(self):
-        """Next строится только из ответа Spansh, без доп. serial’ов."""
-        from edhud import boxels, remote
+
+class BioSearchTests(unittest.TestCase):
+    def test_hunt_bio_aggregates_systems(self):
+        from edhud import biosearch, miningsearch
         from edhud.store import SystemStore
 
-        original = remote._http_json
-        calls = {"n": 0}
+        original = miningsearch._post
 
-        def _fake(url, timeout=10.0, payload=None):  # noqa: ARG001
-            calls["n"] += 1
-            if "search/save" in str(url):
-                return {"search_reference": "11111111-1111-1111-1111-111111111111"}
-            if "search/recall" in str(url):
-                return {
-                    "search_reference": "11111111-1111-1111-1111-111111111111",
-                    "count": 2,
-                    "from": 0,
-                    "size": 50,
-                    "results": [
-                        {
-                            "name": "Synookio FG-Y g26",
-                            "id64": 1765671374,
-                            "coords": {"x": 812.0, "y": 217.0, "z": 12379.0},
-                        },
-                        {
-                            "name": "Synookio FG-Y g19",
-                            "id64": 1295909326,
-                            "coords": {"x": 820.0, "y": 220.0, "z": 12380.0},
-                        },
-                    ],
-                }
-            return None
+        def _fake(payload, timeout=30.0):  # noqa: ARG001
+            return {
+                "count": 2,
+                "results": [
+                    {
+                        "name": "Other Sys 1",
+                        "system_name": "Other Sys",
+                        "system_id64": 99,
+                        "body_id": 1,
+                        "distance": 12.5,
+                        "is_landable": True,
+                        "signals": [{"name": "Biological", "count": 3}],
+                    },
+                    {
+                        "name": "Other Sys 2",
+                        "system_name": "Other Sys",
+                        "system_id64": 99,
+                        "body_id": 2,
+                        "distance": 12.5,
+                        "is_landable": True,
+                        "signals": [{"name": "Biological", "count": 2}],
+                    },
+                    {
+                        "name": "Far Sys A",
+                        "system_name": "Far Sys",
+                        "system_id64": 100,
+                        "body_id": 1,
+                        "distance": 40.0,
+                        "is_landable": True,
+                        "signals": [{"name": "Geological", "count": 1}],
+                    },
+                ],
+            }
 
-        remote._http_json = _fake  # type: ignore[assignment]
+        miningsearch._post = _fake  # type: ignore[assignment]
         try:
-            store = SystemStore(root=None)
-            hunts, unvisited = boxels.hunt_boxels(
-                1765671374,
-                (812.0, 217.0, 12379.0),
-                store,
-                system_name="Synookio FG-Y g26",
+            rows = biosearch.hunt_bio_systems(
+                "Here",
+                (0.0, 0.0, 0.0),
+                SystemStore(root=None),
             )
-            self.assertEqual(len(unvisited), 1)
-            self.assertEqual(unvisited[0].name, "Synookio FG-Y g19")
-            self.assertTrue(all(s.known_to_spansh for s in unvisited))
-            self.assertGreaterEqual(len(hunts), 1)
-            self.assertGreaterEqual(calls["n"], 2)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0].name, "Other Sys")
+            self.assertEqual(rows[0].bio_signals, 5)
+            self.assertEqual(rows[0].bodies, 2)
+            nxt = biosearch.next_bio(rows)
+            self.assertIsNotNone(nxt)
+            assert nxt is not None
+            self.assertEqual(nxt.name, "Other Sys")
         finally:
-            remote._http_json = original  # type: ignore[assignment]
+            miningsearch._post = original  # type: ignore[assignment]
 
 
 if __name__ == "__main__":

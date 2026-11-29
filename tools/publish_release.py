@@ -2,15 +2,15 @@
 import subprocess
 import sys
 
-VERSION = "1.10.5"
+VERSION = "1.10.6"
 
-NOTES = """**1.10.5: Worth Next как SectorScanner — только Spansh**
+NOTES = """**1.10.6: Worth Next — ближайшие системы с био (Spansh)**
 
-- Список Next берётся из Spansh sphere (`search/save` + `recall`),
-  без выдуманных serial’ов бокселя.
-- Имена/id64 — из ответа Spansh; целина = нет в локальном кэше EDHUD.
+- Вкладка Worth больше не зависает на «systems in sphere…».
+- Next: системы, где Spansh уже знает Biological, по расстоянию.
+- Копирование имени → карта галактики.
 
-Version 1.10.5."""
+Version 1.10.6."""
 
 ASSETS = [
     rf"dist\EDHUD-portable-{VERSION}.zip",

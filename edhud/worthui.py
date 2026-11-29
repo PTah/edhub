@@ -1,4 +1,4 @@
-"""Вкладка Worth: triage био в системе + охота по соседним бокселям."""
+"""Вкладка Worth: triage био в системе + ближайшие системы с био (Spansh)."""
 from __future__ import annotations
 
 import threading
@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Callable
 
-from . import bio, boxels, values
+from . import bio, biosearch, values
 from .i18n import t
 from .model import GameState
 
@@ -38,9 +38,8 @@ class WorthTab:
         self.cfg = cfg
         self._state: GameState | None = None
         self._body_rows: list = []
-        self._boxel_systems: list = []
-        self._hunts: list = []
-        self._next: boxels.BoxelSystem | None = None
+        self._bio_systems: list[biosearch.BioSystem] = []
+        self._next: biosearch.BioSystem | None = None
         self._hunt_busy = False
         self._hunt_token = 0
 
@@ -99,7 +98,7 @@ class WorthTab:
 
         box_wrap = ttk.Frame(self.frame, style="ED.TFrame")
         box_wrap.pack(fill="both", expand=True, pady=(2, 4))
-        bcols = ("name", "ly", "boxel", "status")
+        bcols = ("name", "ly", "bio", "status")
         self.boxel_tree = ttk.Treeview(
             box_wrap,
             columns=bcols,
@@ -110,13 +109,13 @@ class WorthTab:
         bhead = {
             "name": t("worth.col_system"),
             "ly": t("worth.col_ly"),
-            "boxel": t("worth.col_boxel"),
+            "bio": t("worth.col_bio"),
             "status": t("worth.col_status"),
         }
-        bwidths = {"name": 260, "ly": 70, "boxel": 200, "status": 90}
+        bwidths = {"name": 300, "ly": 70, "bio": 70, "status": 100}
         for key in bcols:
             self.boxel_tree.heading(key, text=bhead[key])
-            self.boxel_tree.column(key, width=bwidths[key], anchor="w" if key != "ly" else "e")
+            self.boxel_tree.column(key, width=bwidths[key], anchor="w" if key == "name" else "center")
         scroll_x = ttk.Scrollbar(box_wrap, orient="vertical", command=self.boxel_tree.yview)
         self.boxel_tree.configure(yscrollcommand=scroll_x.set)
         self.boxel_tree.pack(side="left", fill="both", expand=True)
@@ -140,8 +139,7 @@ class WorthTab:
         self._clear_tree(self.body_tree)
         self._clear_tree(self.boxel_tree)
         self._body_rows = []
-        self._boxel_systems = []
-        self._hunts = []
+        self._bio_systems = []
         self._next = None
         self.lbl_species.configure(text="")
         self.lbl_next.configure(text="")
@@ -193,7 +191,7 @@ class WorthTab:
             self.body_tree.selection_set(self._body_rows[0][0])
             self._show_species(self._body_rows[0][2])
 
-        # Next — только системы из Spansh sphere (как SectorScanner)
+        # Next — ближайшие системы с Biological из Spansh
         self._start_hunt(state)
 
     def _start_hunt(self, state: GameState) -> None:
@@ -205,86 +203,71 @@ class WorthTab:
         self._hunt_busy = True
         self.lbl_next.configure(text=t("worth.hunt_loading"))
         name = state.system.name
-        address = state.system.address
         pos = state.system.star_pos
         store = self.store
 
         def work() -> None:
             error = None
-            hunts: list = []
-            unvisited: list = []
+            found: list[biosearch.BioSystem] = []
             try:
-                hunts, unvisited = boxels.hunt_boxels(
-                    address,
+                found = biosearch.hunt_bio_systems(
+                    name,
                     pos,
                     store,
-                    system_name=name,
-                    radius_ly=boxels.DEFAULT_HUNT_RADIUS_LY,
+                    radius_ly=biosearch.DEFAULT_BIO_RADIUS_LY,
                     limit_systems=40,
                 )
             except Exception as exc:  # noqa: BLE001
                 error = str(exc)
-            self.frame.after(0, lambda: self._apply_hunt(token, hunts, unvisited, error))
+            def apply() -> None:
+                self._apply_hunt(token, found, error)
+
+            try:
+                self.frame.after(0, apply)
+            except tk.TclError:
+                pass
 
         threading.Thread(target=work, name="edhud-worth-hunt", daemon=True).start()
 
-    def _apply_hunt(self, token: int, hunts: list, unvisited: list, error: str | None) -> None:
+    def _apply_hunt(
+        self,
+        token: int,
+        systems: list[biosearch.BioSystem],
+        error: str | None,
+    ) -> None:
         if token != self._hunt_token:
             return
         self._hunt_busy = False
         self._clear_tree(self.boxel_tree)
-        self._hunts = hunts
-        self._boxel_systems = unvisited
-        self._next = boxels.next_unvisited(unvisited)
+        self._bio_systems = systems
+        self._next = biosearch.next_bio(systems)
         if error:
             self.lbl_next.configure(text=t("worth.hunt_error", err=error[:80]))
             return
         if self._next is not None:
             self.lbl_next.configure(
                 text=t(
-                    "worth.next",
+                    "worth.next_bio",
                     name=self._next.name,
                     ly=f"{self._next.distance_ly:.1f}",
-                )
-            )
-        elif hunts:
-            best = hunts[0]
-            self.lbl_next.configure(
-                text=t(
-                    "worth.best_boxel",
-                    boxel=best.boxel.label,
-                    n=best.unvisited,
-                    ly=f"{best.distance_ly:.0f}",
+                    n=self._next.bio_signals,
                 )
             )
         else:
             self.lbl_next.configure(text=t("worth.hunt_empty"))
 
-        for system in unvisited:
-            boxel_label = system.boxel.label if system.boxel is not None else "—"
-            status = t("worth.new") if system.known_to_spansh else t("worth.gap")
+        for system in systems:
+            status = t("worth.visited") if system.visited else t("worth.new")
             self.boxel_tree.insert(
                 "",
                 "end",
                 values=(
                     system.name,
                     f"{system.distance_ly:.1f}",
-                    boxel_label,
+                    str(system.bio_signals),
                     status,
                 ),
             )
-        if not unvisited:
-            for hunt in hunts[:12]:
-                self.boxel_tree.insert(
-                    "",
-                    "end",
-                    values=(
-                        hunt.boxel.label,
-                        f"{hunt.distance_ly:.0f}",
-                        f"{hunt.unvisited}/{hunt.unvisited + hunt.visited}",
-                        t("worth.boxel_row"),
-                    ),
-                )
 
     def _show_species(self, worth: bio.BioWorth) -> None:
         if not worth.species:
@@ -315,8 +298,8 @@ class WorthTab:
 
     def _copy_next(self) -> None:
         target = self._next
-        if target is None and self._boxel_systems:
-            target = self._boxel_systems[0]
+        if target is None and self._bio_systems:
+            target = self._bio_systems[0]
         if target is None:
             return
         self._copy_name(target.name)
