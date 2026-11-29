@@ -2119,7 +2119,7 @@ class BodyColorTests(unittest.TestCase):
             self.assertEqual(fg, COLORS["accent"])
             tip = _forecast_tip(state.system.bodies[1], state)
             self.assertIsNotNone(tip)
-            self.assertTrue(tip.startswith("Предположительно:"))
+            self.assertIn("Предположительно:", tip)
             self.assertIn("Bacterium", tip)
             self.assertTrue(hasattr(bio_cell, "tip"))
             self.assertEqual(bio_cell.tip.text, tip)

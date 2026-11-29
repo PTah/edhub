@@ -32,6 +32,8 @@ session: 2 jumps · scan 120 Kcr · DSS 1.3 Mcr · bio ≈1.69 Mcr
 | **SrvSurvey** (njthomson, C#) | Overlay: borderless always-on-top click-through window. Biology prediction engine and `bio-criteria/*.json`, genus sample distances, galactic regions, codex reference, scan value formula, Guardian bubble, system cache. |
 | **EDDiscovery** (C#) | Route ideas: `NavRoute.json`, progress/remaining, Spansh Galaxy Plotter, route independent of the game. |
 | **EDEB / Exploration Buddy** | HUD feature set: route with progress, lock/import, species prediction, analysis status, clonal colony indicator, sample value, bodies discovered by other commanders, `?` for unknown bodies. |
+| **ED-Procgen_ID64-XYZ** (IAU) | Exact procedural system XYZ from id64 (inside the boxel); tables in `data/procgen/`. |
+| **EDEXO** (ideas only; PolyForm NC) | Expected bio payout triage: rank bodies by worth span, show ≈ min–max with first-footfall ×5 — own engine on SrvSurvey criteria, not EDEXO code/data. |
 
 ## Features
 
@@ -42,7 +44,10 @@ session: 2 jumps · scan 120 Kcr · DSS 1.3 Mcr · bio ≈1.69 Mcr
   detected via fresh `Status.json`. Summary window keeps bodies + route.
 * **Bio signals** (left panel): species with prices, first-logged ×5, sample radar,
   foreign Canonn points. Per-planet first footfall: `FF+` / `FF` from
-  `WasFootfalled` in journal `Scan`.
+  `WasFootfalled` in journal `Scan`. Bodies ranked by expected bio worth
+  (min–max from criteria × signal count, ×5 if first footfall still free).
+* **id64 coordinates**: carrier / unknown systems use procgen placement when
+  possible, else boxel centre.
 * **Settings** (tray → Settings): journal folder, network, EDSM/Spansh/EDDN,
   optional EDSM and INARA API keys, voice, overlay geometry, **Statistics** tab,
   Spansh hotspot dump DB, update checks. **Appearance and localization** —
@@ -175,9 +180,11 @@ python tools/eddn_probe.py
 * `data/bio-criteria/*.json` — [SrvSurvey](https://github.com/njthomson/SrvSurvey) (GPL-3.0)
 * `data/galaxy_regions.json` — [EliteDangerousRegionMap](https://github.com/klightspeed/EliteDangerousRegionMap) (MIT)
 * `data/codex_ref.json` — Canonn / SrvSurvey codex extract
+* `data/procgen/` — [ED-Procgen_ID64-XYZ](https://github.com/Intergalactic-Astronomical-Union/ED-Procgen_ID64-XYZ) (GPL-3.0)
 * Exploration value formulae — Frontier forums thread
 * System data — EDSM, Spansh, live EDDN
 * Journal ideas — EDMarketConnector, EDDiscovery, Exploration Buddy
+* Bio worth triage ideas — [EDEXO](https://github.com/bahuckel/EDEXO) (ideas only; their code/data are PolyForm NC / CC BY-NC-SA)
 
 Code is **GPL-3.0** (because of the criteria data); see `LICENSE`.
 

@@ -1,0 +1,15 @@
+key,value
+galaxy_origin_x,49985
+galaxy_origin_y,40985
+galaxy_origin_z,24105
+ticks_per_ly,32
+rng_multiplier,48271
+rng_modulus,2147483647
+grid_h,32
+grid_g,16
+grid_f,16
+grid_e,16
+grid_d,16
+grid_c,20
+grid_b,10
+grid_a,10

@@ -1,0 +1,122 @@
+"""Тесты procgen-координат и оценки био-ценности."""
+from __future__ import annotations
+
+import math
+import unittest
+
+from edhud import bio, galaxy, procgen
+from edhud.model import Body, System
+
+
+class ProcgenCoordsTests(unittest.TestCase):
+    def test_known_id64_exact_position(self):
+        # пример из README ED-Procgen_ID64-XYZ
+        pos = procgen.position_from_id64(1765671374)
+        self.assertIsNotNone(pos)
+        assert pos is not None
+        self.assertAlmostEqual(pos[0], 812.15625, places=5)
+        self.assertAlmostEqual(pos[1], 217.90625, places=5)
+        self.assertAlmostEqual(pos[2], 12379.78125, places=5)
+        name = procgen.procedural_name(1765671374)
+        self.assertEqual(name, "Synookio FG-Y g26")
+
+    def test_id64_position_prefers_exact(self):
+        pos, kind = galaxy.id64_position_kind(1765671374)
+        self.assertEqual(kind, "exact")
+        self.assertIsNotNone(pos)
+        boxel = galaxy.id64_boxel_center(1765671374)
+        assert pos is not None and boxel is not None
+        size = 10.0 * (1 << (1765671374 & 7))
+        self.assertLessEqual(math.dist(pos, boxel), size * math.sqrt(3) / 2 + 1e-3)
+
+    def test_sol_boxel_near_origin(self):
+        pos = galaxy.id64_position(10477373803)
+        self.assertIsNotNone(pos)
+        assert pos is not None
+        self.assertLessEqual(math.dist(pos, (0.0, 0.0, 0.0)), 80.0)
+
+
+class BioWorthTests(unittest.TestCase):
+    def test_worth_none_without_bio(self):
+        body = Body(body_id=1, name="Rock", planet_class="Rocky body")
+        system = System(name="X", bodies={1: body})
+        system.bodies[0] = Body(
+            body_id=0, name="X", is_star=True, star_type="K", surface_temp=4000.0, radius=500000000.0
+        )
+        self.assertIsNone(bio.body_bio_worth(body, system))
+
+    def test_worth_with_dss_genus(self):
+        star = Body(
+            body_id=0,
+            name="WorthSys",
+            is_star=True,
+            star_type="M",
+            surface_temp=3000.0,
+            radius=400000000.0,
+        )
+        body = Body(
+            body_id=1,
+            name="WorthSys 1",
+            planet_class="Icy body",
+            landable=True,
+            bio_signals=1,
+            signals_known=True,
+            atmosphere="thin neon atmosphere",
+            atmosphere_type_hint="Neon",
+            atmosphere_composition={"Neon": 100.0},
+            surface_temp=55.0,
+            surface_gravity=2.5,
+            surface_pressure=200.0,
+            materials={"Iron": 20.0, "Sulphur": 15.0, "Carbon": 10.0},
+            distance_ls=100.0,
+            parent_ids=[0],
+            genuses={"$Codex_Ent_Bacterial_Genus_Name;": 1},
+        )
+        system = System(name="WorthSys", star_pos=(0.0, 0.0, 0.0), bodies={0: star, 1: body})
+        worth = bio.body_bio_worth(body, system, apply_first_footfall=False)
+        self.assertIsNotNone(worth)
+        assert worth is not None
+        self.assertEqual(worth.signals, 1)
+        self.assertLessEqual(len(worth.genera), 1)
+        self.assertGreaterEqual(worth.maximum, worth.expected)
+        self.assertGreaterEqual(worth.expected, worth.minimum)
+
+    def test_first_footfall_multiplies(self):
+        star = Body(body_id=0, name="FF", is_star=True, star_type="K", surface_temp=4500.0, radius=5e8)
+        body = Body(
+            body_id=1,
+            name="FF 1",
+            planet_class="Icy body",
+            landable=True,
+            bio_signals=1,
+            signals_known=True,
+            was_footfalled=False,
+            atmosphere="thin neon atmosphere",
+            atmosphere_type_hint="Neon",
+            atmosphere_composition={"Neon": 100.0},
+            surface_temp=55.0,
+            surface_gravity=2.5,
+            surface_pressure=200.0,
+            materials={"Iron": 20.0, "Sulphur": 15.0, "Carbon": 10.0},
+            parent_ids=[0],
+            genuses={"$Codex_Ent_Bacterial_Genus_Name;": 1},
+        )
+        system = System(name="FF", star_pos=(0.0, 0.0, 0.0), bodies={0: star, 1: body})
+        base = bio.body_bio_worth(body, system, apply_first_footfall=False)
+        boosted = bio.body_bio_worth(body, system, apply_first_footfall=True)
+        if base is None or boosted is None:
+            self.skipTest("no bio criteria match")
+        if base.expected == 0:
+            self.skipTest("zero reward for synthetic body")
+        self.assertTrue(boosted.first_footfall)
+        self.assertEqual(boosted.expected, base.expected * 5)
+
+    def test_format_short(self):
+        worth = bio.BioWorth(2_000_000, 5_000_000, 12_000_000, 2, True)
+        text = bio.format_bio_worth(worth, short=True)
+        self.assertIn("M", text)
+        self.assertTrue(text.startswith("≈"))
+
+
+if __name__ == "__main__":
+    unittest.main()

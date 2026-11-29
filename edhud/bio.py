@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Iterable
 
-from . import codex, config, galaxy, regions
+from . import codex, config, galaxy, regions, values
 
 # Свойства критериев -> поля Scan-события (SrvSurvey BioCriteria.Map.properties)
 MAP_PROPS = {
@@ -524,3 +524,210 @@ def predict_for_body(body, system, limit: int = 24) -> list[Prediction]:
             relaxed = predict(props, known_genuses=missing, ignore_regions=True)
             predictions.extend(p for p in relaxed if p not in predictions)
     return predictions[:limit]
+
+
+# --------------------------------------------------------------------- ценность (EDEXO-inspired)
+# First Logged ×5 — тот же множитель, что в model.FIRST_LOGGED_MULTIPLIER
+_FIRST_FOOTFALL = 5
+
+
+@dataclass(frozen=True)
+class GenusWorth:
+    genus: str
+    minimum: int
+    expected: int
+    maximum: int
+
+
+@dataclass(frozen=True)
+class BioWorth:
+    """Ожидаемая выплата Vista Genomics за тело (идея EDEXO «Worth the trip»).
+
+    Без калиброванных вероятностей EDEXO: по нашим bio-criteria считаем вилку
+    по родам. До DSS число слотов = bio_signals; после — ровно DSS-роды.
+    ``expected`` — среднее по видам внутри рода; при неизвестном наборе родов
+    слоты заполняются средним по всем кандидатам (не суммой топ-N max).
+    """
+
+    minimum: int
+    expected: int
+    maximum: int
+    signals: int
+    first_footfall: bool
+    genera: tuple[GenusWorth, ...] = ()
+
+    @property
+    def mid(self) -> int:
+        return self.expected
+
+    def with_first_footfall(self) -> "BioWorth":
+        if self.first_footfall or not (self.minimum or self.expected or self.maximum):
+            return self
+        return BioWorth(
+            minimum=self.minimum * _FIRST_FOOTFALL,
+            expected=self.expected * _FIRST_FOOTFALL,
+            maximum=self.maximum * _FIRST_FOOTFALL,
+            signals=self.signals,
+            first_footfall=True,
+            genera=tuple(
+                GenusWorth(g.genus, g.minimum * _FIRST_FOOTFALL, g.expected * _FIRST_FOOTFALL, g.maximum * _FIRST_FOOTFALL)
+                for g in self.genera
+            ),
+        )
+
+
+def _species_reward_bounds(predictions: list[Prediction]) -> dict[str, tuple[int, int, int]]:
+    """Род → (min, avg, max) по уникальным видам (вариант с минимальной ценой вида)."""
+    by_genus: dict[str, dict[str, int]] = {}
+    for prediction in predictions:
+        species_map = by_genus.setdefault(prediction.genus, {})
+        reward = prediction.reward or 0
+        if not reward:
+            continue
+        key = prediction.species
+        prev = species_map.get(key)
+        if prev is None or reward < prev:
+            species_map[key] = reward
+    out: dict[str, tuple[int, int, int]] = {}
+    for genus, species_map in by_genus.items():
+        rewards = list(species_map.values())
+        if not rewards:
+            continue
+        out[genus] = (min(rewards), int(round(sum(rewards) / len(rewards))), max(rewards))
+    return out
+
+
+def _ff_open(body) -> bool:
+    if getattr(body, "was_footfalled", False):
+        return False
+    if getattr(body, "remote", False):
+        return False
+    organisms = getattr(body, "organisms", None) or {}
+    for organic in organisms.values():
+        if getattr(organic, "samples", 0) or getattr(organic, "analysed", False):
+            return False
+    return bool(getattr(body, "landable", False) or (getattr(body, "bio_signals", 0) or 0) > 0)
+
+
+def body_bio_worth(body, system, *, apply_first_footfall: bool = False) -> BioWorth | None:
+    """Вилка / ожидание био-выплаты за тело. None — нечего оценивать."""
+    signals = int(getattr(body, "bio_signals", 0) or 0)
+    if signals <= 0 and not getattr(body, "genuses", None):
+        return None
+
+    organisms = getattr(body, "organisms", None) or {}
+    analysed = [
+        org
+        for org in organisms.values()
+        if getattr(org, "analysed", False) and getattr(org, "payout", 0)
+    ]
+    if analysed and signals > 0 and len(analysed) >= signals:
+        total = sum(int(org.payout) for org in analysed)
+        worth = BioWorth(total, total, total, signals, False)
+        return worth.with_first_footfall() if apply_first_footfall and _ff_open(body) else worth
+
+    known_payout = sum(
+        int(org.payout)
+        for org in organisms.values()
+        if getattr(org, "payout", 0) and (getattr(org, "samples", 0) or getattr(org, "analysed", False))
+    )
+    sampled = {
+        (getattr(org, "genus_en", "") or "").lower().rstrip("s")
+        for org in organisms.values()
+        if getattr(org, "genus_en", None) and (getattr(org, "samples", 0) or getattr(org, "analysed", False))
+    }
+
+    predictions = predict_for_body(body, system, limit=64)
+    bounds = _species_reward_bounds(predictions)
+    # DSS зафиксировал роды — считаем только их (минус уже взятые)
+    dss_names = [codex.display_name(key) for key in (getattr(body, "genuses", None) or {})]
+    if dss_names:
+        selected = []
+        for name in dss_names:
+            key = name.lower().rstrip("s")
+            if key in sampled:
+                continue
+            if name in bounds:
+                lo, mid, hi = bounds[name]
+            else:
+                # род есть в DSS, вида нет в критериях — не завышаем
+                lo = mid = hi = 0
+            selected.append(GenusWorth(name, lo, mid, hi))
+        slots = len(selected)
+    else:
+        # до DSS: слотов = signals; вилка по лучшим/худшим родам, ожидание = slots×среднее
+        remaining = [(g, b) for g, b in bounds.items() if g.lower().rstrip("s") not in sampled]
+        slots = max(0, signals - len(sampled))
+        if not remaining or slots <= 0:
+            selected = []
+        else:
+            by_min = sorted(remaining, key=lambda item: item[1][0])
+            by_max = sorted(remaining, key=lambda item: item[1][2], reverse=True)
+            # для отображения родов — топ по max (охота за богатыми)
+            top = by_max[:slots]
+            selected = [GenusWorth(g, lo, mid, hi) for g, (lo, mid, hi) in top]
+            min_sum = sum(b[0] for _, b in by_min[:slots])
+            max_sum = sum(b[2] for _, b in by_max[:slots])
+            avg_all = sum(b[1] for _, b in remaining) / len(remaining)
+            expected = int(round(slots * avg_all)) + known_payout
+            minimum = min_sum + known_payout
+            maximum = max_sum + known_payout
+            worth = BioWorth(
+                minimum=minimum,
+                expected=expected,
+                maximum=maximum,
+                signals=signals or slots,
+                first_footfall=False,
+                genera=tuple(selected),
+            )
+            return worth.with_first_footfall() if apply_first_footfall and _ff_open(body) else worth
+
+    minimum = known_payout + sum(g.minimum for g in selected)
+    expected = known_payout + sum(g.expected for g in selected)
+    maximum = known_payout + sum(g.maximum for g in selected)
+    if not (minimum or expected or maximum or signals):
+        return None
+    worth = BioWorth(
+        minimum=minimum,
+        expected=expected,
+        maximum=maximum,
+        signals=signals or len(selected),
+        first_footfall=False,
+        genera=tuple(selected),
+    )
+    return worth.with_first_footfall() if apply_first_footfall and _ff_open(body) else worth
+
+
+def system_bio_ranking(system, *, apply_first_footfall: bool = True) -> list[tuple[object, BioWorth]]:
+    """Тела системы с био, от самых ценных к менее (для triage)."""
+    ranked: list[tuple[object, BioWorth]] = []
+    for body in getattr(system, "bodies", {}).values():
+        if (getattr(body, "bio_signals", 0) or 0) <= 0 and not getattr(body, "genuses", None):
+            continue
+        worth = body_bio_worth(body, system, apply_first_footfall=apply_first_footfall)
+        if worth is None:
+            continue
+        ranked.append((body, worth))
+    ranked.sort(key=lambda item: (item[1].expected, item[1].maximum, item[1].minimum), reverse=True)
+    return ranked
+
+
+def _worth_millions(n: int) -> str:
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}".rstrip("0").rstrip(".") + " M"
+    if n >= 1_000:
+        return f"{n / 1_000:.0f} K"
+    return str(n)
+
+
+def format_bio_worth(worth: BioWorth | None, *, short: bool = False) -> str:
+    """Текст вилки: ``≈ 12–45 M`` или ``≈ 20 M``."""
+    if worth is None or not (worth.minimum or worth.expected or worth.maximum):
+        return ""
+    lo, hi = worth.minimum, worth.maximum
+    if lo == hi:
+        text = _worth_millions(lo) if short and lo >= 1_000 else values.credits(lo)
+        return f"≈ {text}"
+    if short and hi >= 1_000_000:
+        return f"≈ {_worth_millions(lo)}–{_worth_millions(hi)}"
+    return f"≈ {values.credits(lo)}–{values.credits(hi)}"

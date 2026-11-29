@@ -237,6 +237,20 @@ def _body_row(state: GameState, cfg) -> Row:
         row.segments.append(Segment(value_text, value_style))
         if not body.was_discovered:
             row.segments.append(Segment(" ×2.6", "warn"))
+    if (
+        not bio_off
+        and state.odyssey
+        and ((body.bio_signals or 0) > 0 or body.genuses)
+    ):
+        worth = bio.body_bio_worth(body, state.system, apply_first_footfall=True)
+        worth_text = bio.format_bio_worth(worth, short=True)
+        if worth_text:
+            row.segments.append(Segment(t("hud.bio_worth"), "dim"))
+            row.segments.append(
+                Segment(worth_text, "ok" if worth and worth.expected >= 5_000_000 else "accent")
+            )
+            if worth and worth.first_footfall:
+                row.segments.append(Segment(" ×5", "ok"))
     if body.remote:
         row.segments.append(Segment(f"   [{body.source or 'EDSM'}]", "accent"))
 
@@ -442,9 +456,24 @@ def _detail_rows(state: GameState, cfg, now: float) -> list[Row]:
         head = Row([Segment(t("hud.bio_in_system"), "dim")])
         head.segments.append(Segment(f"{len(system_bio)}", "ok"))
         rows.append(head)
-        for candidate in sorted(system_bio, key=lambda b: b.distance_ls)[:6]:
+        # triage как в EDEXO: сначала самые ценные по вилке био, потом ближе
+        ranked = {
+            getattr(body, "body_id", None): worth
+            for body, worth in bio.system_bio_ranking(state.system, apply_first_footfall=True)
+        }
+
+        def _bio_sort_key(body: Body):
+            worth = ranked.get(body.body_id)
+            expected = worth.expected if worth else 0
+            return (-expected, body.distance_ls or 0)
+
+        for candidate in sorted(system_bio, key=_bio_sort_key)[:6]:
             row = Row([Segment("• ", "muted"), Segment(candidate.name, "text")])
             row.segments.append(Segment(t("hud.signals", n=candidate.bio_signals), "ok"))
+            worth = ranked.get(candidate.body_id)
+            worth_text = bio.format_bio_worth(worth, short=True)
+            if worth_text:
+                row.segments.append(Segment(f"  {worth_text}", "ok" if worth and worth.expected >= 5_000_000 else "accent"))
             forecast = bio.forecast_names(candidate, state.system, limit=3)
             if forecast:
                 prefix = "  ≈ " if not candidate.genuses else "  "
@@ -890,30 +919,14 @@ def _analysed_payout(body: Body) -> int:
 
 
 def _body_reward_span(body: Body, state: GameState) -> tuple[int, int]:
-    """Сумма награды по планете.
-
-    Как только сдан хотя бы один биоматериал — только точные payout сданных.
-    Иначе: известные организмы + вилка предсказаний по ещё не взятым родам.
-    """
+    """Сумма награды по планете (вилка с учётом числа биосигналов)."""
     if body.bio_analysed > 0:
         exact = _analysed_payout(body)
         return exact, exact
-
-    exact = sum(organic.payout for organic in body.organisms.values() if organic.payout)
-    sampled = _sampled_genera(body)
-    pred_low = 0
-    pred_high = 0
-    for genus, species_rows in _prediction_groups(body, state):
-        if genus.lower() in sampled:
-            continue
-        low, high = _genus_span(species_rows)
-        if low or high:
-            pred_low += low
-            pred_high += high
-
-    if exact or pred_low or pred_high:
-        return exact + pred_low, exact + pred_high
-    return 0, 0
+    worth = bio.body_bio_worth(body, state.system, apply_first_footfall=False)
+    if worth is None:
+        return 0, 0
+    return worth.minimum, worth.maximum
 
 
 def _body_lines(body: Body, state: GameState) -> tuple[list[BioLine], tuple[int, int]]:
@@ -1024,7 +1037,10 @@ def _system_lines(state: GameState) -> tuple[list[BioLine], tuple[int, int], tup
     total_high = 0
     ff_low = 0
     ff_high = 0
-    bodies = list(_own_bio_bodies(state))
+    # богатые тела сверху (как Worth the trip в EDEXO)
+    bodies = [body for body, _worth in bio.system_bio_ranking(state.system, apply_first_footfall=True)]
+    own = {b.body_id for b in _own_bio_bodies(state)}
+    bodies = [b for b in bodies if b.body_id in own] or list(_own_bio_bodies(state))
     any_collected = False
     for body_index, body in enumerate(bodies):
         body_lines, (low, high) = _body_lines(body, state)

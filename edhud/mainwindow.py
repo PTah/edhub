@@ -155,6 +155,12 @@ def _forecast(body: Body, state: GameState) -> tuple[str, str | None]:
 def _forecast_tip(body: Body, state: GameState) -> str | None:
     """Список био + цена при наведении на «Био» / «Возможно» (как в SrvSurvey)."""
     predictions = bio.predict_for_body(body, state.system, limit=64)
+    worth = bio.body_bio_worth(body, state.system, apply_first_footfall=True)
+    worth_line = ""
+    if worth and (worth.minimum or worth.maximum):
+        worth_line = t("tip.bio_worth", span=bio.format_bio_worth(worth))
+        if worth.first_footfall:
+            worth_line += " ×5"
     if predictions:
         seen: set[str] = set()
         rows: list[str] = []
@@ -165,12 +171,16 @@ def _forecast_tip(body: Body, state: GameState) -> str | None:
             price = values.credits(prediction.reward) if prediction.reward else ""
             rows.append(f"• {prediction.label}" + (f"  {price}" if price else ""))
         header = "DSS:" if body.genuses else t("tip.maybe")
-        return header + "\n" + "\n".join(rows)
+        text = header + "\n" + "\n".join(rows)
+        if worth_line:
+            text = worth_line + "\n\n" + text
+        return text
     if body.genuses:
         names = [codex.display_name(key) for key in body.genuses]
-        return t("tip.dss_genera") + "\n" + "\n".join(f"• {name}" for name in names)
+        text = t("tip.dss_genera") + "\n" + "\n".join(f"• {name}" for name in names)
+        return (worth_line + "\n\n" + text) if worth_line else text
     if (body.bio_signals or 0) <= 0:
-        return None
+        return worth_line or None
     missing: list[str] = []
     if not body.planet_class:
         missing.append(t("tip.miss_class"))
@@ -181,8 +191,10 @@ def _forecast_tip(body: Body, state: GameState) -> str | None:
     if not body.materials:
         missing.append(t("tip.miss_mats"))
     if missing:
-        return t("tip.no_forecast", missing=", ".join(missing))
-    return t("tip.no_match")
+        text = t("tip.no_forecast", missing=", ".join(missing))
+        return (worth_line + "\n\n" + text) if worth_line else text
+    text = t("tip.no_match")
+    return (worth_line + "\n\n" + text) if worth_line else text
 
 
 class _CellTip:
@@ -432,6 +444,11 @@ def _rings_tip(body: Body) -> str | None:
     if not kinds:
         return t("tip.rings_unknown")
     return t("tip.rings_types", kinds=", ".join(kinds))
+
+
+def _bio_worth_of(body: Body, state: GameState) -> str:
+    worth = bio.body_bio_worth(body, state.system, apply_first_footfall=True)
+    return bio.format_bio_worth(worth, short=True)
 
 
 def _value_of(body: Body, odyssey: bool) -> str:
@@ -2653,6 +2670,12 @@ class MainWindow:
             dss = "—"
         first = "✔" if not body.was_discovered and not body.remote else "—"
         src = body.source or (t("src.own") if not body.remote else "?")
+        map_value = _value_of(body, state.odyssey)
+        bio_worth = _bio_worth_of(body, state)
+        # в колонке цены: картография + вилка био, если есть
+        value_text = map_value
+        if bio_worth:
+            value_text = f"{map_value} · {bio_worth}" if map_value and map_value != "—" else bio_worth
         values = {
             "name": body.name or f"#{body.body_id}",
             "type": _type_of(body),
@@ -2664,7 +2687,7 @@ class MainWindow:
             "pml": pml,
             "minerals": minerals,
             "dss": dss,
-            "value": _value_of(body, state.odyssey),
+            "value": value_text,
             "first": first,
             "dist": _ls(body.distance_ls),
             "src": src,
@@ -2775,9 +2798,20 @@ class MainWindow:
             for b in state.system.bodies.values()
             if not is_ring_body(b.name) and (show_belts or not is_belt_body(b.name))
         ]
+        # звёзды сверху; среди планет — богатые био выше (EDEXO-style triage)
+        bio_rank = {
+            getattr(body, "body_id", None): worth.expected
+            for body, worth in bio.system_bio_ranking(state.system, apply_first_footfall=True)
+        }
         bodies = sorted(
             bodies,
-            key=lambda b: (0 if b.is_star or b.star_type else 1, b.distance_ls or 0, b.body_id),
+            key=lambda b: (
+                0 if b.is_star or b.star_type else 1,
+                0 if (b.bio_signals or 0) > 0 or b.genuses else 1,
+                -(bio_rank.get(b.body_id) or 0),
+                b.distance_ls or 0,
+                b.body_id,
+            ),
         )
         order = [b.body_id for b in bodies]
         try:

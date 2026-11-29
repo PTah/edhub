@@ -35,6 +35,8 @@
 | **SrvSurvey** (njthomson, C#) | Оверлей: окно без рамки, always-on-top, сквозное для мыши (`WS_EX_TRANSPARENT`/`WS_EX_NOACTIVATE`). Движок предсказания биологии (`BioCriteria`/`BioPredictor`) и **данные** `bio-criteria/*.json`, таблица родов и дистанции проб, карта галактических регионов, справочник кодекса (имена и стоимость Vista Genomics), **формула стоимости скана** (`Util.GetBodyValue`), Guardian bubble, кэш систем. |
 | **EDDiscovery** (C#) | Идеи по маршрутам: `NavRoute.json` как источник, прогресс/остаток, плоттеры (Spansh Galaxy Plotter), маршрут отдельно от игры. |
 | **EDEB / Exploration Buddy** (CMDR Panostrede) | Набор функций и вид HUD: маршрут с прогрессом, блокировка/импорт маршрута, предсказание видов, статус анализа (1/3 → готово), индикатор клональной колонии, ценность проб, HUD поверх игры, **догрузка тел, открытых другими командирами**, «?» для тел без данных. |
+| **ED-Procgen_ID64-XYZ** (IAU) | Точные XYZ процедурных систем из id64 (внутри бокселя); таблицы в `data/procgen/`. |
+| **EDEXO** (только идеи; PolyForm NC) | Тriage по ожидаемой био-выплате: ранжирование тел, вилка ≈ min–max с ×5 first footfall — свой движок на критериях SrvSurvey, без кода/данных EDEXO. |
 
 ## Возможности
 
@@ -61,10 +63,14 @@
   (для Carrier Management `GuiFocus` остаётся нулём).
 * **Биосигналы** (окно слева): виды с ценами, «итого» и «с первым шагом»
   (множитель 5× за first logged), радар образцов, отметка чужих точек.
+  Тела ранжируются по ожидаемой био-ценности (вилка min–max × число сигналов,
+  ×5 если first footfall свободен); в HUD и Bodies — подпись `био≈`.
   **Первый шаг виден по каждой планете**: `FF+` — на планету ещё никто не
   ступал (бонус за first footfall реально получить), `FF` — уже ступали;
   значения берутся из `WasFootfalled` в журнальном `Scan`, расшифровка — сноска
   внизу панели.
+* **Координаты id64**: для карриера / неизвестных систем — procgen placement
+  внутри бокселя, иначе центр бокселя.
 * **Настройки** (трей → Настройки): каталог журналов, сеть, EDSM/Spansh/EDDN,
   необязательные EDSM и INARA API key, голос, прозрачность/ширина оверлея,
   вкладка **«Оформление и локализация»** — тема/шрифты/цвета и **язык
@@ -426,12 +432,15 @@ python tools/make_icon.py                # data/edhud.ico и .png из data/edhu
   [klightspeed/EliteDangerousRegionMap](https://github.com/klightspeed/EliteDangerousRegionMap)
   (MIT), упакована в RLE.
 * `data/codex_ref.json` — выжимка из справочника кодекса Canonn (через SrvSurvey).
+* `data/procgen/` — [ED-Procgen_ID64-XYZ](https://github.com/Intergalactic-Astronomical-Union/ED-Procgen_ID64-XYZ) (GPL-3.0).
 * Формула стоимости — [Exploration Value Formulae](https://forums.frontier.co.uk/threads/exploration-value-formulae.232000).
 * Данные систем — EDSM (`edsm.net/api-system-v1/*`), Spansh
   (`spansh.co.uk/api/bodies/search`) и живой EDDN (`tcp://eddn.edcd.io:9500`).
 * Идеи и форматы журналов — [EDMarketConnector](https://github.com/EDCD/EDMarketConnector),
   [EDDiscovery](https://github.com/EDDiscovery/EDDiscovery),
   [Exploration Buddy](https://www.panostrede.de/EDEB/).
+* Идеи triage био-ценности — [EDEXO](https://github.com/bahuckel/EDEXO) (только идеи;
+  их код/данные — PolyForm NC / CC BY-NC-SA).
 
 Код распространяется по GPL-3.0 (из-за данных критериев), см. `LICENSE`.
 Пересобрать `data/`: `sh tools/fetch_reference.sh && python tools/vendor_data.py`.

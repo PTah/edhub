@@ -1,4 +1,4 @@
-"""Галактические ориентиры: туманности и Guardian bubble.
+"""Галактические ориентиры: туманности, Guardian bubble, id64→XYZ.
 
 Туманности нужны критериям биологии вида `nebulae [ ~ 160]` (расстояние до
 ближайшей туманности). Каталог тянется один раз с edastro.com и кэшируется —
@@ -6,6 +6,9 @@
 
 Guardian bubble — две больших сферы по 750 ly (Gamma Velorum, HEN 2-333) и шесть
 малых по 100 ly (данные из SrvSurvey CodexRef.smallGuardianBubbles).
+
+Координаты из SystemAddress: сначала точный placement внутри бокселя
+(`edhud.procgen`, порт ED-Procgen_ID64-XYZ), иначе центр бокселя.
 """
 from __future__ import annotations
 
@@ -16,7 +19,7 @@ import urllib.request
 from functools import lru_cache
 from pathlib import Path
 
-from . import config
+from . import config, procgen
 
 NEBULA_URL = "https://edastro.com/mapcharts/files/nebulae-coordinates.csv"
 USER_AGENT = "EDHUD/1.1 (+local overlay, python-urllib)"
@@ -34,14 +37,8 @@ GUARDIAN_BUBBLES: tuple[tuple[float, float, float, float], ...] = (
 )
 
 
-def id64_position(address: int | None) -> tuple[float, float, float] | None:
-    """Приблизительные координаты системы из её SystemAddress (id64) — центр «коробки» (boxel).
-
-    Адрес кодирует положение: 3 бита масс-кода, затем z/y/x (14-mc, 13-mc, 14-mc бит —
-    сектор плюс номер коробки внутри него). Сторона коробки 10·2^mc ly, ошибка до
-    половины её диагонали (≈17 ly для масс-кода «b»). Нужно для систем, которых нет ни в
-    EDSM, ни в Spansh (например, куда прыгнул карриер, а долетел ещё никто).
-    """
+def id64_boxel_center(address: int | None) -> tuple[float, float, float] | None:
+    """Центр бокселя по SystemAddress (грубо, но всегда доступно)."""
     try:
         value = int(address)  # type: ignore[arg-type]
     except (TypeError, ValueError):
@@ -62,6 +59,47 @@ def id64_position(address: int | None) -> tuple[float, float, float] | None:
         (y + 0.5) * size - 40985.0,
         (z + 0.5) * size - 24105.0,
     )
+
+
+def id64_position(
+    address: int | None,
+    *,
+    exact: bool = True,
+) -> tuple[float, float, float] | None:
+    """Координаты системы из SystemAddress.
+
+    При ``exact=True`` (по умолчанию) сначала пробует placement внутри бокселя
+    (ED-Procgen); если placement неразрешимо — центр бокселя. Нужно для систем
+    без EDSM/Spansh (прыжок карриера, целина).
+    """
+    try:
+        value = int(address)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if value <= 0:
+        return None
+    if exact:
+        pos = procgen.position_from_id64(value, assume_empty_parent=True)
+        if pos is not None:
+            return (float(pos[0]), float(pos[1]), float(pos[2]))
+    return id64_boxel_center(value)
+
+
+def id64_position_kind(address: int | None) -> tuple[tuple[float, float, float] | None, str]:
+    """(xyz, kind): kind = ``exact`` | ``boxel`` | ``none``."""
+    try:
+        value = int(address)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None, "none"
+    if value <= 0:
+        return None, "none"
+    pos = procgen.position_from_id64(value, assume_empty_parent=True)
+    if pos is not None:
+        return (float(pos[0]), float(pos[1]), float(pos[2])), "exact"
+    center = id64_boxel_center(value)
+    if center is None:
+        return None, "none"
+    return center, "boxel"
 
 
 def within_guardian_bubble(pos: tuple[float, float, float] | None) -> bool:
