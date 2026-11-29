@@ -42,6 +42,8 @@ class WorthTab:
         self._next: biosearch.BioSystem | None = None
         self._hunt_busy = False
         self._hunt_token = 0
+        self._body_sig: tuple | None = None
+        self._hunt_key: tuple | None = None
 
         self.frame = ttk.Frame(parent, style="ED.TFrame", padding=8)
         self._build()
@@ -145,26 +147,79 @@ class WorthTab:
         self.lbl_hint.pack(anchor="w", fill="x", pady=(4, 0))
 
     def set_state(self, state: GameState | None) -> None:
+        """Каждый тик UI: тела обновляем при изменении, Spansh — только при смене системы."""
         self._state = state
-        self.refresh()
+        if state is None or not state.system.name:
+            self._body_sig = None
+            self._hunt_key = None
+            self._clear_tree(self.body_tree)
+            self._clear_tree(self.boxel_tree)
+            self._body_rows = []
+            self._bio_systems = []
+            self._next = None
+            self.lbl_summary.configure(text=t("worth.empty"))
+            self.lbl_species.configure(text="")
+            self.lbl_next.configure(text="")
+            return
+        body_sig = self._body_signature(state)
+        if body_sig != self._body_sig:
+            self._body_sig = body_sig
+            self._render_bodies(state)
+        hunt_key = self._system_hunt_key(state)
+        if hunt_key != self._hunt_key:
+            self._start_hunt(state, force=True)
 
     def on_show(self) -> None:
-        self.refresh()
+        """Вкладку открыли — догрузить Spansh, если ещё пусто/не в полёте."""
+        if self._state is None:
+            return
+        self.set_state(self._state)
+        if not self._hunt_busy and not self._bio_systems:
+            self._start_hunt(self._state, force=True)
 
     def refresh(self) -> None:
+        """Кнопка «Обновить» — тела + новый запрос Spansh."""
         state = self._state
-        self._clear_tree(self.body_tree)
-        self._clear_tree(self.boxel_tree)
-        self._body_rows = []
-        self._bio_systems = []
-        self._next = None
-        self.lbl_species.configure(text="")
-        self.lbl_next.configure(text="")
-
+        self._body_sig = None
         if state is None or not state.system.name:
-            self.lbl_summary.configure(text=t("worth.empty"))
+            self.set_state(state)
             return
+        self._render_bodies(state)
+        self._start_hunt(state, force=True)
 
+    @staticmethod
+    def _body_signature(state: GameState) -> tuple:
+        bodies = state.system.bodies or {}
+        return (
+            state.system.address,
+            state.system.name,
+            tuple(
+                sorted(
+                    (
+                        int(getattr(body, "body_id", 0) or 0),
+                        int(getattr(body, "bio_signals", 0) or 0),
+                        tuple(getattr(body, "genuses", ()) or ()),
+                        bool(getattr(body, "was_footfalled", False)),
+                    )
+                    for body in bodies.values()
+                )
+            ),
+        )
+
+    def _system_hunt_key(self, state: GameState) -> tuple:
+        pos = state.system.star_pos
+        pos_key = None
+        if isinstance(pos, (list, tuple)) and len(pos) == 3:
+            try:
+                pos_key = (round(float(pos[0]), 2), round(float(pos[1]), 2), round(float(pos[2]), 2))
+            except (TypeError, ValueError):
+                pos_key = None
+        return (state.system.address, (state.system.name or "").lower(), pos_key, round(self._radius_ly(), 1))
+
+    def _render_bodies(self, state: GameState) -> None:
+        self._clear_tree(self.body_tree)
+        self._body_rows = []
+        self.lbl_species.configure(text="")
         ranked = bio.system_bio_ranking(state.system, apply_first_footfall=True)
         total_lo = sum(w.minimum for _b, w in ranked)
         total_hi = sum(w.maximum for _b, w in ranked)
@@ -208,9 +263,6 @@ class WorthTab:
             self.body_tree.selection_set(self._body_rows[0][0])
             self._show_species(self._body_rows[0][2])
 
-        # Next — ближайшие системы с Biological из Spansh
-        self._start_hunt(state)
-
     def _radius_ly(self) -> float:
         try:
             value = float(str(self._radius.get()).replace(",", ".").strip())
@@ -227,12 +279,19 @@ class WorthTab:
                 self.cfg.save()
             except OSError:
                 pass
-        self.refresh()
+        if self._state is not None:
+            self._start_hunt(self._state, force=True)
 
-    def _start_hunt(self, state: GameState) -> None:
+    def _start_hunt(self, state: GameState, *, force: bool = False) -> None:
         if self.store is None or not (state.system.name or state.system.star_pos):
             self.lbl_next.configure(text=t("worth.hunt_need_system"))
             return
+        hunt_key = self._system_hunt_key(state)
+        if not force and self._hunt_busy and hunt_key == self._hunt_key:
+            return
+        if not force and hunt_key == self._hunt_key and self._bio_systems:
+            return
+        self._hunt_key = hunt_key
         self._hunt_token += 1
         token = self._hunt_token
         self._hunt_busy = True
@@ -257,6 +316,7 @@ class WorthTab:
                 )
             except Exception as exc:  # noqa: BLE001
                 error = str(exc)
+
             def apply() -> None:
                 self._apply_hunt(token, found, error)
 

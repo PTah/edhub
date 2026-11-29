@@ -1864,7 +1864,6 @@ class MainWindow:
         if current == str(self.tab_worth):
             self._shown_tab = "worth"
             if self._state is not None and getattr(self, "worth_tab", None) is not None:
-                self.worth_tab.set_state(self._state)
                 self.worth_tab.on_show()
             return
         if current == str(self.tab_belts):
