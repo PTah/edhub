@@ -694,6 +694,7 @@ class App:
             hotspot_store=self.hotspot_store,
             spansh_index=self.spansh_index if self.cfg.spansh_db else None,
             price_index=self.prices,
+            system_store=self.store,
             on_copy_system=self.copy_system_name,
             on_copy_carrier=self.copy_system_name,
             on_plot_to_carrier=self.plot_route_to_carrier,

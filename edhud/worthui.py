@@ -1,0 +1,307 @@
+"""Вкладка Worth: triage био в системе + охота по соседним бокселям."""
+from __future__ import annotations
+
+import tkinter as tk
+from tkinter import ttk
+from typing import Callable
+
+from . import bio, boxels, values
+from .i18n import t
+from .model import GameState
+
+
+COLORS = {
+    "bg": "#1a1d23",
+    "panel": "#22262e",
+    "text": "#e8eaed",
+    "muted": "#9aa0a6",
+    "accent": "#7cb3ff",
+    "ok": "#81c995",
+    "warn": "#fdd663",
+    "row": "#1e2229",
+    "sel": "#2a3140",
+}
+
+
+class WorthTab:
+    def __init__(
+        self,
+        parent: tk.Misc,
+        *,
+        store=None,
+        on_copy_system: Callable[[str], None] | None = None,
+        cfg=None,
+    ) -> None:
+        self.store = store
+        self.on_copy_system = on_copy_system
+        self.cfg = cfg
+        self._state: GameState | None = None
+        self._body_rows: list = []
+        self._boxel_systems: list = []
+        self._hunts: list = []
+        self._next: boxels.BoxelSystem | None = None
+
+        self.frame = ttk.Frame(parent, style="ED.TFrame", padding=8)
+        self._build()
+
+    def _build(self) -> None:
+        head = ttk.Frame(self.frame, style="ED.TFrame")
+        head.pack(fill="x", pady=(0, 6))
+        self.lbl_summary = ttk.Label(head, text=t("worth.empty"), style="ED.TLabel")
+        self.lbl_summary.pack(side="left", fill="x", expand=True)
+        ttk.Button(head, text=t("worth.refresh"), command=self.refresh).pack(side="right", padx=(6, 0))
+
+        # --- тела текущей системы ---
+        ttk.Label(self.frame, text=t("worth.bodies"), style="ED.Muted.TLabel").pack(anchor="w")
+        body_wrap = ttk.Frame(self.frame, style="ED.TFrame")
+        body_wrap.pack(fill="both", expand=True, pady=(2, 8))
+        cols = ("name", "sig", "worth", "expected", "ff", "top")
+        self.body_tree = ttk.Treeview(
+            body_wrap,
+            columns=cols,
+            show="headings",
+            height=8,
+            selectmode="browse",
+        )
+        headings = {
+            "name": t("worth.col_body"),
+            "sig": t("worth.col_sig"),
+            "worth": t("worth.col_span"),
+            "expected": t("worth.col_expected"),
+            "ff": t("worth.col_ff"),
+            "top": t("worth.col_species"),
+        }
+        widths = {"name": 160, "sig": 40, "worth": 110, "expected": 80, "ff": 44, "top": 280}
+        for key in cols:
+            self.body_tree.heading(key, text=headings[key])
+            self.body_tree.column(key, width=widths[key], anchor="w" if key in ("name", "top", "worth") else "center")
+        scroll_b = ttk.Scrollbar(body_wrap, orient="vertical", command=self.body_tree.yview)
+        self.body_tree.configure(yscrollcommand=scroll_b.set)
+        self.body_tree.pack(side="left", fill="both", expand=True)
+        scroll_b.pack(side="right", fill="y")
+        self.body_tree.bind("<<TreeviewSelect>>", self._on_body_select)
+
+        self.lbl_species = ttk.Label(
+            self.frame, text="", style="ED.Muted.TLabel", wraplength=900, justify="left"
+        )
+        self.lbl_species.pack(anchor="w", fill="x", pady=(0, 8))
+
+        # --- боксели ---
+        box_head = ttk.Frame(self.frame, style="ED.TFrame")
+        box_head.pack(fill="x", pady=(4, 2))
+        ttk.Label(box_head, text=t("worth.boxels"), style="ED.Muted.TLabel").pack(side="left")
+        self.lbl_next = ttk.Label(box_head, text="", style="ED.TLabel")
+        self.lbl_next.pack(side="left", padx=(12, 0))
+        ttk.Button(box_head, text=t("worth.copy_next"), command=self._copy_next).pack(side="right")
+
+        box_wrap = ttk.Frame(self.frame, style="ED.TFrame")
+        box_wrap.pack(fill="both", expand=True, pady=(2, 4))
+        bcols = ("name", "ly", "boxel", "status")
+        self.boxel_tree = ttk.Treeview(
+            box_wrap,
+            columns=bcols,
+            show="headings",
+            height=8,
+            selectmode="browse",
+        )
+        bhead = {
+            "name": t("worth.col_system"),
+            "ly": t("worth.col_ly"),
+            "boxel": t("worth.col_boxel"),
+            "status": t("worth.col_status"),
+        }
+        bwidths = {"name": 260, "ly": 70, "boxel": 200, "status": 90}
+        for key in bcols:
+            self.boxel_tree.heading(key, text=bhead[key])
+            self.boxel_tree.column(key, width=bwidths[key], anchor="w" if key != "ly" else "e")
+        scroll_x = ttk.Scrollbar(box_wrap, orient="vertical", command=self.boxel_tree.yview)
+        self.boxel_tree.configure(yscrollcommand=scroll_x.set)
+        self.boxel_tree.pack(side="left", fill="both", expand=True)
+        scroll_x.pack(side="right", fill="y")
+        self.boxel_tree.bind("<Double-1>", self._copy_selected_boxel)
+
+        self.lbl_hint = ttk.Label(
+            self.frame, text=t("worth.hint"), style="ED.Muted.TLabel", wraplength=900, justify="left"
+        )
+        self.lbl_hint.pack(anchor="w", fill="x", pady=(4, 0))
+
+    def set_state(self, state: GameState | None) -> None:
+        self._state = state
+        self.refresh()
+
+    def on_show(self) -> None:
+        self.refresh()
+
+    def refresh(self) -> None:
+        state = self._state
+        self._clear_tree(self.body_tree)
+        self._clear_tree(self.boxel_tree)
+        self._body_rows = []
+        self._boxel_systems = []
+        self._hunts = []
+        self._next = None
+        self.lbl_species.configure(text="")
+        self.lbl_next.configure(text="")
+
+        if state is None or not state.system.name:
+            self.lbl_summary.configure(text=t("worth.empty"))
+            return
+
+        ranked = bio.system_bio_ranking(state.system, apply_first_footfall=True)
+        total_lo = sum(w.minimum for _b, w in ranked)
+        total_hi = sum(w.maximum for _b, w in ranked)
+        total_exp = sum(w.expected for _b, w in ranked)
+        ff = any(w.first_footfall for _b, w in ranked)
+        span = bio.BioWorth(total_lo, total_exp, total_hi, sum(w.signals for _b, w in ranked), ff)
+        summary = t(
+            "worth.summary",
+            system=state.system.name,
+            span=bio.format_bio_worth(span) or "—",
+            expected=values.credits(total_exp) if total_exp else "—",
+            n=len(ranked),
+        )
+        if ff:
+            summary += " ×5"
+        self.lbl_summary.configure(text=summary)
+
+        for body, worth in ranked:
+            top = ""
+            if worth.species:
+                best = worth.species[0]
+                top = f"{int(round(best.chance * 100))}% {best.label}"
+            elif worth.genera:
+                g = worth.genera[0]
+                top = f"{int(round(g.chance * 100))}% {g.genus}"
+            iid = self.body_tree.insert(
+                "",
+                "end",
+                values=(
+                    body.name,
+                    str(body.bio_signals or 0),
+                    bio.format_bio_worth(worth, short=True),
+                    values.credits(worth.expected) if worth.expected else "—",
+                    "FF+" if worth.first_footfall else ("FF" if body.was_footfalled else "—"),
+                    top,
+                ),
+            )
+            self._body_rows.append((iid, body, worth))
+
+        if ranked:
+            self.body_tree.selection_set(self._body_rows[0][0])
+            self._show_species(self._body_rows[0][2])
+
+        # боксели
+        if self.store is not None and state.system.address:
+            hunts, unvisited = boxels.hunt_boxels(
+                state.system.address,
+                state.system.star_pos,
+                self.store,
+                ring=1,
+                limit_systems=40,
+            )
+            self._hunts = hunts
+            self._boxel_systems = unvisited
+            self._next = boxels.next_unvisited(unvisited)
+            if self._next is not None:
+                self.lbl_next.configure(
+                    text=t(
+                        "worth.next",
+                        name=self._next.name,
+                        ly=f"{self._next.distance_ly:.1f}",
+                    )
+                )
+            elif hunts:
+                best = hunts[0]
+                self.lbl_next.configure(
+                    text=t(
+                        "worth.best_boxel",
+                        boxel=best.boxel.label,
+                        n=best.unvisited,
+                        ly=f"{best.distance_ly:.0f}",
+                    )
+                )
+            for system in unvisited:
+                self.boxel_tree.insert(
+                    "",
+                    "end",
+                    values=(
+                        system.name,
+                        f"{system.distance_ly:.1f}",
+                        system.boxel.label,
+                        t("worth.new"),
+                    ),
+                )
+            if not unvisited:
+                # показать хотя бы сводку бокселей
+                for hunt in hunts[:12]:
+                    self.boxel_tree.insert(
+                        "",
+                        "end",
+                        values=(
+                            hunt.boxel.label,
+                            f"{hunt.distance_ly:.0f}",
+                            f"{hunt.unvisited}/{hunt.unvisited + hunt.visited}",
+                            t("worth.boxel_row"),
+                        ),
+                    )
+
+    def _show_species(self, worth: bio.BioWorth) -> None:
+        if not worth.species:
+            if worth.genera:
+                parts = [
+                    f"{int(round(g.chance * 100))}% {g.genus} ({values.credits(g.expected)})"
+                    for g in worth.genera[:8]
+                ]
+                self.lbl_species.configure(text=t("worth.species_line", text=" · ".join(parts)))
+            else:
+                self.lbl_species.configure(text=t("worth.no_species"))
+            return
+        parts = []
+        for item in worth.species[:10]:
+            pct = int(round(item.chance * 100))
+            parts.append(f"{pct}% {item.label} ({values.credits(item.reward)})")
+        self.lbl_species.configure(text=t("worth.species_line", text=" · ".join(parts)))
+
+    def _on_body_select(self, _event=None) -> None:
+        sel = self.body_tree.selection()
+        if not sel:
+            return
+        iid = sel[0]
+        for row_id, _body, worth in self._body_rows:
+            if row_id == iid:
+                self._show_species(worth)
+                return
+
+    def _copy_next(self) -> None:
+        target = self._next
+        if target is None and self._boxel_systems:
+            target = self._boxel_systems[0]
+        if target is None:
+            return
+        self._copy_name(target.name)
+
+    def _copy_selected_boxel(self, _event=None) -> None:
+        sel = self.boxel_tree.selection()
+        if not sel:
+            return
+        values_row = self.boxel_tree.item(sel[0], "values")
+        if not values_row:
+            return
+        name = str(values_row[0] or "").strip()
+        if name:
+            self._copy_name(name)
+
+    def _copy_name(self, name: str) -> None:
+        if self.on_copy_system is not None:
+            self.on_copy_system(name)
+            return
+        try:
+            self.frame.clipboard_clear()
+            self.frame.clipboard_append(name)
+        except tk.TclError:
+            pass
+
+    @staticmethod
+    def _clear_tree(tree: ttk.Treeview) -> None:
+        for iid in tree.get_children():
+            tree.delete(iid)

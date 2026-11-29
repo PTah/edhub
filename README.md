@@ -33,7 +33,7 @@ session: 2 jumps · scan 120 Kcr · DSS 1.3 Mcr · bio ≈1.69 Mcr
 | **EDDiscovery** (C#) | Route ideas: `NavRoute.json`, progress/remaining, Spansh Galaxy Plotter, route independent of the game. |
 | **EDEB / Exploration Buddy** | HUD feature set: route with progress, lock/import, species prediction, analysis status, clonal colony indicator, sample value, bodies discovered by other commanders, `?` for unknown bodies. |
 | **ED-Procgen_ID64-XYZ** (IAU) | Exact procedural system XYZ from id64 (inside the boxel); tables in `data/procgen/`. |
-| **EDEXO** (ideas only; PolyForm NC) | Expected bio payout triage: rank bodies by worth span, show ≈ min–max with first-footfall ×5 — own engine on SrvSurvey criteria, not EDEXO code/data. |
+| **EDEXO** (ideas only; PolyForm NC) | Worth tab, expected bio payout, species chance heuristics, nearby virgin boxels — own engine on SrvSurvey criteria / procgen, not EDEXO code/data. |
 
 ## Features
 
@@ -48,6 +48,8 @@ session: 2 jumps · scan 120 Kcr · DSS 1.3 Mcr · bio ≈1.69 Mcr
   (min–max from criteria × signal count, ×5 if first footfall still free).
 * **id64 coordinates**: carrier / unknown systems use procgen placement when
   possible, else boxel centre.
+* **Worth tab**: bodies ranked by expected bio value with species % chances;
+  nearby boxels and unvisited procedural systems (Next → copy for galaxy map).
 * **Settings** (tray → Settings): journal folder, network, EDSM/Spansh/EDDN,
   optional EDSM and INARA API keys, voice, overlay geometry, **Statistics** tab,
   Spansh hotspot dump DB, update checks. **Appearance and localization** —

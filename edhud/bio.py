@@ -537,16 +537,39 @@ class GenusWorth:
     minimum: int
     expected: int
     maximum: int
+    chance: float = 1.0  # P(род на теле), 0..1
+
+
+@dataclass(frozen=True)
+class SpeciesChance:
+    """Вид с эвристической вероятностью (не калибровка EDEXO).
+
+    До DSS: P(род) = min(1, signals / N_кандидатов), внутри рода — равномерно
+    по видам. После DSS: P(род)=1 для известных, виды — равномерно.
+    """
+
+    genus: str
+    species: str
+    variant: str
+    reward: int
+    chance: float  # 0..1
+    genus_chance: float = 1.0
+
+    @property
+    def label(self) -> str:
+        return species_label(self.genus, self.species, self.variant)
+
+    @property
+    def expected_payout(self) -> int:
+        return int(round(self.reward * self.chance))
 
 
 @dataclass(frozen=True)
 class BioWorth:
     """Ожидаемая выплата Vista Genomics за тело (идея EDEXO «Worth the trip»).
 
-    Без калиброванных вероятностей EDEXO: по нашим bio-criteria считаем вилку
-    по родам. До DSS число слотов = bio_signals; после — ровно DSS-роды.
-    ``expected`` — среднее по видам внутри рода; при неизвестном наборе родов
-    слоты заполняются средним по всем кандидатам (не суммой топ-N max).
+    ``expected`` — Σ P(вид)×цена (эвристика); ``minimum``/``maximum`` — вилка
+    по родам при данном числе сигналов. Не копия модели EDEXO.
     """
 
     minimum: int
@@ -555,6 +578,7 @@ class BioWorth:
     signals: int
     first_footfall: bool
     genera: tuple[GenusWorth, ...] = ()
+    species: tuple[SpeciesChance, ...] = ()
 
     @property
     def mid(self) -> int:
@@ -570,27 +594,41 @@ class BioWorth:
             signals=self.signals,
             first_footfall=True,
             genera=tuple(
-                GenusWorth(g.genus, g.minimum * _FIRST_FOOTFALL, g.expected * _FIRST_FOOTFALL, g.maximum * _FIRST_FOOTFALL)
+                GenusWorth(
+                    g.genus,
+                    g.minimum * _FIRST_FOOTFALL,
+                    g.expected * _FIRST_FOOTFALL,
+                    g.maximum * _FIRST_FOOTFALL,
+                    g.chance,
+                )
                 for g in self.genera
             ),
+            # цены видов оставляем базовыми; ×5 уже в expected/minimum/maximum
+            species=self.species,
         )
 
 
-def _species_reward_bounds(predictions: list[Prediction]) -> dict[str, tuple[int, int, int]]:
-    """Род → (min, avg, max) по уникальным видам (вариант с минимальной ценой вида)."""
-    by_genus: dict[str, dict[str, int]] = {}
+def _species_maps(
+    predictions: list[Prediction],
+) -> dict[str, dict[str, tuple[int, str]]]:
+    """Род → вид → (минимальная цена вида, вариант-пример)."""
+    by_genus: dict[str, dict[str, tuple[int, str]]] = {}
     for prediction in predictions:
-        species_map = by_genus.setdefault(prediction.genus, {})
         reward = prediction.reward or 0
         if not reward:
             continue
-        key = prediction.species
-        prev = species_map.get(key)
-        if prev is None or reward < prev:
-            species_map[key] = reward
+        species_map = by_genus.setdefault(prediction.genus, {})
+        prev = species_map.get(prediction.species)
+        if prev is None or reward < prev[0]:
+            species_map[prediction.species] = (reward, prediction.variant or "")
+    return by_genus
+
+
+def _species_reward_bounds(predictions: list[Prediction]) -> dict[str, tuple[int, int, int]]:
+    """Род → (min, avg, max) по уникальным видам."""
     out: dict[str, tuple[int, int, int]] = {}
-    for genus, species_map in by_genus.items():
-        rewards = list(species_map.values())
+    for genus, species_map in _species_maps(predictions).items():
+        rewards = [item[0] for item in species_map.values()]
         if not rewards:
             continue
         out[genus] = (min(rewards), int(round(sum(rewards) / len(rewards))), max(rewards))
@@ -607,6 +645,49 @@ def _ff_open(body) -> bool:
         if getattr(organic, "samples", 0) or getattr(organic, "analysed", False):
             return False
     return bool(getattr(body, "landable", False) or (getattr(body, "bio_signals", 0) or 0) > 0)
+
+
+def _build_chances(
+    by_genus: dict[str, dict[str, tuple[int, str]]],
+    genus_chance: dict[str, float],
+) -> tuple[GenusWorth, ...]:
+    genera: list[GenusWorth] = []
+    for genus, species_map in by_genus.items():
+        rewards = [item[0] for item in species_map.values()]
+        if not rewards:
+            continue
+        p = float(genus_chance.get(genus, 0.0))
+        lo, hi = min(rewards), max(rewards)
+        mid = int(round(sum(rewards) / len(rewards)))
+        genera.append(GenusWorth(genus, lo, mid, hi, p))
+    genera.sort(key=lambda g: (g.chance * g.maximum, g.maximum), reverse=True)
+    return tuple(genera)
+
+
+def _build_species_chances(
+    by_genus: dict[str, dict[str, tuple[int, str]]],
+    genus_chance: dict[str, float],
+) -> tuple[SpeciesChance, ...]:
+    rows: list[SpeciesChance] = []
+    for genus, species_map in by_genus.items():
+        g_p = float(genus_chance.get(genus, 0.0))
+        if g_p <= 0 or not species_map:
+            continue
+        n = len(species_map)
+        for species, (reward, variant) in species_map.items():
+            chance = g_p / n
+            rows.append(
+                SpeciesChance(
+                    genus=genus,
+                    species=species,
+                    variant=variant,
+                    reward=reward,
+                    chance=chance,
+                    genus_chance=g_p,
+                )
+            )
+    rows.sort(key=lambda s: (s.chance * s.reward, s.reward), reverse=True)
+    return tuple(rows)
 
 
 def body_bio_worth(body, system, *, apply_first_footfall: bool = False) -> BioWorth | None:
@@ -638,53 +719,53 @@ def body_bio_worth(body, system, *, apply_first_footfall: bool = False) -> BioWo
     }
 
     predictions = predict_for_body(body, system, limit=64)
+    by_genus_all = _species_maps(predictions)
     bounds = _species_reward_bounds(predictions)
-    # DSS зафиксировал роды — считаем только их (минус уже взятые)
     dss_names = [codex.display_name(key) for key in (getattr(body, "genuses", None) or {})]
-    if dss_names:
-        selected = []
-        for name in dss_names:
-            key = name.lower().rstrip("s")
-            if key in sampled:
-                continue
-            if name in bounds:
-                lo, mid, hi = bounds[name]
-            else:
-                # род есть в DSS, вида нет в критериях — не завышаем
-                lo = mid = hi = 0
-            selected.append(GenusWorth(name, lo, mid, hi))
-        slots = len(selected)
-    else:
-        # до DSS: слотов = signals; вилка по лучшим/худшим родам, ожидание = slots×среднее
-        remaining = [(g, b) for g, b in bounds.items() if g.lower().rstrip("s") not in sampled]
-        slots = max(0, signals - len(sampled))
-        if not remaining or slots <= 0:
-            selected = []
-        else:
-            by_min = sorted(remaining, key=lambda item: item[1][0])
-            by_max = sorted(remaining, key=lambda item: item[1][2], reverse=True)
-            # для отображения родов — топ по max (охота за богатыми)
-            top = by_max[:slots]
-            selected = [GenusWorth(g, lo, mid, hi) for g, (lo, mid, hi) in top]
-            min_sum = sum(b[0] for _, b in by_min[:slots])
-            max_sum = sum(b[2] for _, b in by_max[:slots])
-            avg_all = sum(b[1] for _, b in remaining) / len(remaining)
-            expected = int(round(slots * avg_all)) + known_payout
-            minimum = min_sum + known_payout
-            maximum = max_sum + known_payout
-            worth = BioWorth(
-                minimum=minimum,
-                expected=expected,
-                maximum=maximum,
-                signals=signals or slots,
-                first_footfall=False,
-                genera=tuple(selected),
-            )
-            return worth.with_first_footfall() if apply_first_footfall and _ff_open(body) else worth
 
-    minimum = known_payout + sum(g.minimum for g in selected)
-    expected = known_payout + sum(g.expected for g in selected)
-    maximum = known_payout + sum(g.maximum for g in selected)
+    genus_chance: dict[str, float] = {}
+    if dss_names:
+        for name in dss_names:
+            if name.lower().rstrip("s") in sampled:
+                continue
+            genus_chance[name] = 1.0
+            # DSS-род без видов в критериях — пустая карта
+            by_genus_all.setdefault(name, {})
+        active = {g: m for g, m in by_genus_all.items() if g in genus_chance}
+        slots = len(genus_chance)
+        selected = _build_chances(active, genus_chance)
+        species = _build_species_chances(active, genus_chance)
+        if slots:
+            min_sum = sum(g.minimum for g in selected)
+            max_sum = sum(g.maximum for g in selected)
+        else:
+            min_sum = max_sum = 0
+        expected = known_payout + sum(s.expected_payout for s in species)
+        if not expected and selected:
+            expected = known_payout + sum(g.expected for g in selected)
+        minimum = known_payout + min_sum
+        maximum = known_payout + max_sum
+    else:
+        remaining = {g: m for g, m in by_genus_all.items() if g.lower().rstrip("s") not in sampled}
+        slots = max(0, signals - len(sampled))
+        k = len(remaining)
+        if not remaining or slots <= 0:
+            selected = ()
+            species = ()
+            minimum = maximum = expected = known_payout
+        else:
+            # равномерная модель: N сигналов из K кандидатов → P(род)=N/K
+            p_genus = min(1.0, slots / k)
+            genus_chance = {g: p_genus for g in remaining}
+            selected = _build_chances(remaining, genus_chance)
+            species = _build_species_chances(remaining, genus_chance)
+            by_min = sorted(bounds[g][0] for g in remaining if g in bounds)
+            by_max = sorted((bounds[g][2] for g in remaining if g in bounds), reverse=True)
+            minimum = known_payout + sum(by_min[:slots])
+            maximum = known_payout + sum(by_max[:slots])
+            # Σ P×цена ≈ slots × среднее по родам
+            expected = known_payout + sum(s.expected_payout for s in species)
+
     if not (minimum or expected or maximum or signals):
         return None
     worth = BioWorth(
@@ -694,8 +775,17 @@ def body_bio_worth(body, system, *, apply_first_footfall: bool = False) -> BioWo
         signals=signals or len(selected),
         first_footfall=False,
         genera=tuple(selected),
+        species=species,
     )
     return worth.with_first_footfall() if apply_first_footfall and _ff_open(body) else worth
+
+
+def species_chances(body, system, *, apply_first_footfall: bool = False) -> list[SpeciesChance]:
+    """Список видов с эвристическим шансом (для вкладки Worth)."""
+    worth = body_bio_worth(body, system, apply_first_footfall=apply_first_footfall)
+    if worth is None:
+        return []
+    return list(worth.species)
 
 
 def system_bio_ranking(system, *, apply_first_footfall: bool = True) -> list[tuple[object, BioWorth]]:

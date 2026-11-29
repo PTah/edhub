@@ -117,6 +117,52 @@ class BioWorthTests(unittest.TestCase):
         self.assertIn("M", text)
         self.assertTrue(text.startswith("≈"))
 
+    def test_species_chances_sum_near_slots(self):
+        star = Body(
+            body_id=0,
+            name="ChanceSys",
+            is_star=True,
+            star_type="M",
+            surface_temp=3000.0,
+            radius=400000000.0,
+        )
+        body = Body(
+            body_id=1,
+            name="ChanceSys 1",
+            planet_class="Icy body",
+            landable=True,
+            bio_signals=1,
+            signals_known=True,
+            atmosphere="thin neon atmosphere",
+            atmosphere_type_hint="Neon",
+            atmosphere_composition={"Neon": 100.0},
+            surface_temp=55.0,
+            surface_gravity=2.5,
+            surface_pressure=200.0,
+            materials={"Iron": 20.0, "Sulphur": 15.0, "Carbon": 10.0},
+            parent_ids=[0],
+            genuses={"$Codex_Ent_Bacterial_Genus_Name;": 1},
+        )
+        system = System(name="ChanceSys", star_pos=(0.0, 0.0, 0.0), bodies={0: star, 1: body})
+        chances = bio.species_chances(body, system)
+        if not chances:
+            self.skipTest("no species match")
+        # после DSS один род → сумма шансов видов ≈ 1
+        total = sum(c.chance for c in chances)
+        self.assertAlmostEqual(total, 1.0, places=5)
+
+
+class BoxelHuntTests(unittest.TestCase):
+    def test_boxel_from_known_id64(self):
+        from edhud import boxels
+
+        ref = boxels.boxel_from_address(1765671374)
+        self.assertIsNotNone(ref)
+        assert ref is not None
+        systems = boxels.systems_in_boxel(ref, max_serial=3)
+        self.assertGreaterEqual(len(systems), 1)
+        self.assertTrue(any(s.address == 1765671374 or s.serial == 0 for s in systems))
+
 
 if __name__ == "__main__":
     unittest.main()

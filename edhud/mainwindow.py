@@ -162,6 +162,10 @@ def _forecast_tip(body: Body, state: GameState) -> str | None:
         if worth.first_footfall:
             worth_line += " ×5"
     if predictions:
+        chance_map = {
+            (s.genus, s.species): s.chance
+            for s in (worth.species if worth else ())
+        }
         seen: set[str] = set()
         rows: list[str] = []
         for prediction in predictions:
@@ -169,7 +173,9 @@ def _forecast_tip(body: Body, state: GameState) -> str | None:
                 continue
             seen.add(prediction.label)
             price = values.credits(prediction.reward) if prediction.reward else ""
-            rows.append(f"• {prediction.label}" + (f"  {price}" if price else ""))
+            pct = chance_map.get((prediction.genus, prediction.species))
+            prefix = f"{int(round(pct * 100))}% " if pct else ""
+            rows.append(f"• {prefix}{prediction.label}" + (f"  {price}" if price else ""))
         header = "DSS:" if body.genuses else t("tip.maybe")
         text = header + "\n" + "\n".join(rows)
         if worth_line:
@@ -521,6 +527,7 @@ class MainWindow:
         price_index=None,
         on_load_sphere_route: Callable[[list], int] | None = None,
         extensions: list | None = None,
+        system_store=None,
     ) -> None:
         self.on_load_sphere_route = on_load_sphere_route
         self.extensions = list(extensions or [])
@@ -531,6 +538,7 @@ class MainWindow:
         self.hotspot_store = hotspot_store
         self.spansh_index = spansh_index
         self.price_index = price_index
+        self.system_store = system_store
         self.on_copy_system = on_copy_system
         self.on_copy_carrier = on_copy_carrier
         self.on_plot_to_carrier = on_plot_to_carrier
@@ -682,11 +690,13 @@ class MainWindow:
         self.tab_route = ttk.Frame(nb, style="ED.TFrame", padding=8)
         self.tab_sphere = ttk.Frame(nb, style="ED.TFrame", padding=8)
         self.tab_bodies = ttk.Frame(nb, style="ED.TFrame", padding=8)
+        self.tab_worth = ttk.Frame(nb, style="ED.TFrame", padding=0)
         self.tab_belts = ttk.Frame(nb, style="ED.TFrame", padding=8)
         self.tab_mining = ttk.Frame(nb, style="ED.TFrame", padding=0)
         nb.add(self.tab_route, text=t("win.tab_route"))
         nb.add(self.tab_sphere, text=t("win.tab_sphere"))
         nb.add(self.tab_bodies, text=t("win.tab_bodies"))
+        nb.add(self.tab_worth, text=t("win.tab_worth"))
         nb.add(self.tab_belts, text=t("win.tab_belts"))
         nb.add(self.tab_mining, text=t("win.tab_mining"))
         nb.select(self.tab_bodies)
@@ -697,6 +707,7 @@ class MainWindow:
         self._build_route_table()
         self._build_sphere_tab()
         self._build_bodies_table()
+        self._build_worth_tab()
         self._build_belts_tab()
         self._build_mining_tab()
         self._build_extension_tabs()
@@ -731,6 +742,18 @@ class MainWindow:
             return self.nb.select() in self._ext_frames
         except tk.TclError:
             return False
+
+    def _build_worth_tab(self) -> None:
+        """Вкладка Worth: triage био + соседние боксели."""
+        from .worthui import WorthTab
+
+        self.worth_tab = WorthTab(
+            self.tab_worth,
+            store=self.system_store,
+            on_copy_system=self.on_copy_system,
+            cfg=self.cfg,
+        )
+        self.worth_tab.frame.pack(fill="both", expand=True)
 
     def _build_mining_tab(self) -> None:
         """Вкладка «Добыча»: планетарные точки и кольца (см. edhud/miningui.py)."""
@@ -1609,6 +1632,7 @@ class MainWindow:
             self.nb.tab(self.tab_route, text=t("win.tab_route"))
             self.nb.tab(self.tab_sphere, text=t("win.tab_sphere"))
             self.nb.tab(self.tab_bodies, text=t("win.tab_bodies"))
+            self.nb.tab(self.tab_worth, text=t("win.tab_worth"))
             count = len(self.belt_store) if self.belt_store is not None else 0
             self.nb.tab(
                 self.tab_belts,
@@ -1706,6 +1730,8 @@ class MainWindow:
         self._apply_tab(state)
         if getattr(self, "mining_tab", None) is not None:
             self.mining_tab.set_state(state)
+        if getattr(self, "worth_tab", None) is not None and self._shown_tab == "worth":
+            self.worth_tab.set_state(state)
         if not self._visible:
             # всё равно обновляем редко — но дешевле пропускать, если скрыто
             key = self._snapshot_key(state)
@@ -1832,6 +1858,12 @@ class MainWindow:
                 self._update_header(self._state)
                 self._update_bodies(self._state)
             return
+        if current == str(self.tab_worth):
+            self._shown_tab = "worth"
+            if self._state is not None and getattr(self, "worth_tab", None) is not None:
+                self.worth_tab.set_state(self._state)
+                self.worth_tab.on_show()
+            return
         if current == str(self.tab_belts):
             self._shown_tab = "belts"
             self._refresh_belts_list()
@@ -1877,7 +1909,7 @@ class MainWindow:
 
         Sphere Route не удерживаем — справочник; на прыжке всегда Route.
         """
-        if self._shown_tab in ("mining", "belts"):
+        if self._shown_tab in ("mining", "belts", "worth"):
             return self._shown_tab
         try:
             current = self.nb.select()
@@ -1886,6 +1918,7 @@ class MainWindow:
         mapping = (
             (getattr(self, "tab_mining", None), "mining"),
             (getattr(self, "tab_belts", None), "belts"),
+            (getattr(self, "tab_worth", None), "worth"),
         )
         for frame, name in mapping:
             if frame is not None and current == str(frame):
