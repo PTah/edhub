@@ -2,23 +2,22 @@
 import subprocess
 import sys
 
-VERSION = "1.10.2"
+VERSION = "1.10.3"
 
-NOTES = """**1.10.2: Worth Next — только реальные системы EDSM**
+NOTES = """**1.10.3: Worth Next — Spansh max-serial (как SrvSurvey)**
 
-- Вкладка Worth больше не предлагает выдуманные serial’ы бокселя
-  (типа Coetls PU-N b39-15), которых нет на карте галактики.
-- Next / список целины: системы из EDSM sphere (~50 ly) минус локальный кэш.
-- Имена можно копировать в карту — они существуют в каталоге.
+- Next больше не выдумывает serial’ы: берём max из Spansh prefix* /
+  локального кэша / текущей системы и перечисляем только 0…max.
+- Имена и XYZ — через procgen; «дыра» = есть в Forge, нет в каталоге Spansh.
+- Без сети — только 0…n2 текущей системы (точное правило Stellar Forge).
 
-Version 1.10.2."""
+Version 1.10.3."""
 
 ASSETS = [
     rf"dist\EDHUD-portable-{VERSION}.zip",
     rf"dist\EDHUD-{VERSION}-windows.zip",
     rf"dist\EDHUD-Setup-{VERSION}.exe",
 ]
-
 cmd = [
     "gh",
     "release",

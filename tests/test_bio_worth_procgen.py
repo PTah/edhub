@@ -163,31 +163,51 @@ class BoxelHuntTests(unittest.TestCase):
         self.assertGreaterEqual(len(systems), 1)
         self.assertTrue(any(s.address == 1765671374 or s.serial == 0 for s in systems))
 
-    def test_hunt_does_not_invent_when_edsm_unavailable(self):
-        """Без сети hunt не должен подсовывать выдуманные serial’ы."""
-        from edhud import boxels
+    def test_hunt_offline_uses_current_serial_only(self):
+        """Без сети — только 0…n2 текущей системы (Forge), без serial’ов выше max."""
+        from edhud import boxels, remote
         from edhud.store import SystemStore
 
-        class _Boom:
-            def __call__(self, *args, **kwargs):
-                raise RuntimeError("offline")
+        original = remote._http_json
 
-        import edhud.sphere as sphere_mod
+        def _boom(*_a, **_k):
+            raise RuntimeError("offline")
 
-        original = sphere_mod.fetch_sphere
-        sphere_mod.fetch_sphere = _Boom()  # type: ignore[assignment]
+        remote._http_json = _boom  # type: ignore[assignment]
         try:
             store = SystemStore(root=None)
             hunts, unvisited = boxels.hunt_boxels(
-                1765671374,
+                1765671374,  # Synookio FG-Y g26 → n2=26
                 (812.0, 217.0, 12379.0),
                 store,
                 system_name="Synookio FG-Y g26",
             )
-            self.assertEqual(hunts, [])
-            self.assertEqual(unvisited, [])
+            self.assertEqual(len(hunts), 1)
+            # 0…26 минус текущая посещённая → 26 целины, все serial ≤ 26
+            self.assertEqual(hunts[0].visited, 1)
+            self.assertEqual(hunts[0].unvisited, 26)
+            self.assertTrue(all(s.serial is not None and s.serial <= 26 for s in unvisited))
+            self.assertFalse(any(s.name.endswith(" g27") for s in unvisited))
         finally:
-            sphere_mod.fetch_sphere = original  # type: ignore[assignment]
+            remote._http_json = original  # type: ignore[assignment]
+
+    def test_systems_for_boxel_never_above_max(self):
+        from edhud import boxels
+
+        ref = boxels.boxel_from_address(1765671374)
+        assert ref is not None
+        systems = boxels._systems_for_boxel(
+            ref,
+            {0, 3, 5},
+            {0, 5},
+            origin=None,
+            visited_addr=set(),
+            visited_name=set(),
+        )
+        serials = [s.serial for s in systems]
+        self.assertEqual(serials, list(range(6)))
+        self.assertTrue(systems[1].known_to_spansh is False)  # дыра
+        self.assertTrue(systems[5].known_to_spansh is True)
 
 
 if __name__ == "__main__":

@@ -49,7 +49,8 @@ session: 2 jumps · scan 120 Kcr · DSS 1.3 Mcr · bio ≈1.69 Mcr
 * **id64 coordinates**: carrier / unknown systems use procgen placement when
   possible, else boxel centre.
 * **Worth tab**: bodies ranked by expected bio value with species % chances;
-  nearby boxels and unvisited procedural systems (Next → copy for galaxy map).
+  nearby boxels via Spansh max-serial (0…N like SrvSurvey) + procgen names
+  (Next → copy for galaxy map; never invents serials above known max).
 * **Settings** (tray → Settings): journal folder, network, EDSM/Spansh/EDDN,
   optional EDSM and INARA API keys, voice, overlay geometry, **Statistics** tab,
   Spansh hotspot dump DB, update checks. **Appearance and localization** —

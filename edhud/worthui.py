@@ -193,7 +193,7 @@ class WorthTab:
             self.body_tree.selection_set(self._body_rows[0][0])
             self._show_species(self._body_rows[0][2])
 
-        # боксели / Next — только реальные системы из EDSM (в фоне)
+        # боксели / Next — 0…max(Spansh/кэш), имена procgen (в фоне)
         self._start_hunt(state)
 
     def _start_hunt(self, state: GameState) -> None:
@@ -262,6 +262,7 @@ class WorthTab:
 
         for system in unvisited:
             boxel_label = system.boxel.label if system.boxel is not None else "—"
+            status = t("worth.new") if system.known_to_spansh else t("worth.gap")
             self.boxel_tree.insert(
                 "",
                 "end",
@@ -269,7 +270,7 @@ class WorthTab:
                     system.name,
                     f"{system.distance_ly:.1f}",
                     boxel_label,
-                    t("worth.new"),
+                    status,
                 ),
             )
         if not unvisited:
