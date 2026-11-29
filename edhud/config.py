@@ -160,6 +160,8 @@ class Config:
     hud_show_stats: bool = True
     # вкладка «Добыча»: радиус поиска у Spansh и живой индекс цен из EDDN
     mining_radius_ly: float = 25.0
+    # вкладка Worth: радиус поиска систем с Biological (Spansh), св. лет
+    worth_bio_radius_ly: float = 200.0
     prices_eddn: bool = True
     # база хотспотов колец из дампа Spansh: по умолчанию НЕ качаем (гигабайты)
     spansh_db: bool = False

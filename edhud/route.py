@@ -34,6 +34,8 @@ class RouteHop:
     edsm_planets: int | None = None
     edsm_bodies: int | None = None
     edsm_missing: bool = False  # системы нет в EDSM
+    # сумма Biological по Spansh dump; None = ещё не спрашивали
+    spansh_bio: int | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -49,6 +51,7 @@ class RouteHop:
             "edsm_planets": self.edsm_planets,
             "edsm_bodies": self.edsm_bodies,
             "edsm_missing": self.edsm_missing,
+            "spansh_bio": self.spansh_bio,
         }
 
     def opened_label(self, cmdr: str | None = None) -> str:
@@ -171,6 +174,7 @@ class Route:
                 edsm_planets=h.get("edsm_planets"),
                 edsm_bodies=h.get("edsm_bodies"),
                 edsm_missing=bool(h.get("edsm_missing")),
+                spansh_bio=h.get("spansh_bio"),
             )
             for h in data.get("hops") or []
             if h.get("system")

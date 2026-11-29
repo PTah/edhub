@@ -88,10 +88,27 @@ class WorthTab:
         )
         self.lbl_species.pack(anchor="w", fill="x", pady=(0, 8))
 
-        # --- боксели ---
+        # --- рядом с био ---
         box_head = ttk.Frame(self.frame, style="ED.TFrame")
         box_head.pack(fill="x", pady=(4, 2))
         ttk.Label(box_head, text=t("worth.boxels"), style="ED.Muted.TLabel").pack(side="left")
+        ttk.Label(box_head, text=t("worth.radius"), style="ED.Muted.TLabel").pack(side="left", padx=(12, 4))
+        radius0 = 200.0
+        if self.cfg is not None:
+            radius0 = float(getattr(self.cfg, "worth_bio_radius_ly", 200.0) or 200.0)
+        self._radius = tk.StringVar(value=str(int(radius0)))
+        self.radius_spin = ttk.Spinbox(
+            box_head,
+            from_=10,
+            to=2000,
+            increment=10,
+            width=6,
+            textvariable=self._radius,
+            command=self._on_radius_commit,
+        )
+        self.radius_spin.pack(side="left")
+        self.radius_spin.bind("<Return>", lambda _e: self._on_radius_commit())
+        ttk.Label(box_head, text="ly", style="ED.Muted.TLabel").pack(side="left", padx=(2, 0))
         self.lbl_next = ttk.Label(box_head, text="", style="ED.TLabel")
         self.lbl_next.pack(side="left", padx=(12, 0))
         ttk.Button(box_head, text=t("worth.copy_next"), command=self._copy_next).pack(side="right")
@@ -194,6 +211,24 @@ class WorthTab:
         # Next — ближайшие системы с Biological из Spansh
         self._start_hunt(state)
 
+    def _radius_ly(self) -> float:
+        try:
+            value = float(str(self._radius.get()).replace(",", ".").strip())
+        except (TypeError, ValueError, tk.TclError):
+            value = biosearch.DEFAULT_BIO_RADIUS_LY
+        return max(10.0, min(2000.0, value))
+
+    def _on_radius_commit(self) -> None:
+        value = self._radius_ly()
+        self._radius.set(str(int(value)))
+        if self.cfg is not None:
+            self.cfg.worth_bio_radius_ly = float(value)
+            try:
+                self.cfg.save()
+            except OSError:
+                pass
+        self.refresh()
+
     def _start_hunt(self, state: GameState) -> None:
         if self.store is None or not (state.system.name or state.system.star_pos):
             self.lbl_next.configure(text=t("worth.hunt_need_system"))
@@ -205,6 +240,9 @@ class WorthTab:
         name = state.system.name
         pos = state.system.star_pos
         store = self.store
+        radius = self._radius_ly()
+        if self.cfg is not None:
+            self.cfg.worth_bio_radius_ly = float(radius)
 
         def work() -> None:
             error = None
@@ -214,7 +252,7 @@ class WorthTab:
                     name,
                     pos,
                     store,
-                    radius_ly=biosearch.DEFAULT_BIO_RADIUS_LY,
+                    radius_ly=radius,
                     limit_systems=40,
                 )
             except Exception as exc:  # noqa: BLE001

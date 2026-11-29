@@ -1146,6 +1146,8 @@ class GameState:
     )
     # имя системы → (stars, planets, bodies) из своего кэша на диске / живого журнала
     _local_stats: dict[str, tuple[int, int, int]] = field(default_factory=dict)
+    # имя системы → сумма Biological из Spansh dump (для колонки Route)
+    _bio_stats: dict[str, int] = field(default_factory=dict)
 
     # ------------------------------------------------------------- события
     def apply(self, event: dict) -> None:
@@ -1756,13 +1758,24 @@ class GameState:
                 # свой кэш (журнал + сохранённые сканы) свежее запроса EDSM «до визита»
                 if stats is None or stats[3] or local[2] >= (stats[2] or 0):
                     stats = (local[0], local[1], local[2], False)
-            if stats is None:
-                continue
-            stars, planets, bodies, missing = stats
-            hop.edsm_stars = stars
-            hop.edsm_planets = planets
-            hop.edsm_bodies = bodies
-            hop.edsm_missing = bool(missing)
+            if stats is not None:
+                stars, planets, bodies, missing = stats
+                hop.edsm_stars = stars
+                hop.edsm_planets = planets
+                hop.edsm_bodies = bodies
+                hop.edsm_missing = bool(missing)
+            if key in self._bio_stats:
+                hop.spansh_bio = int(self._bio_stats[key])
+
+    def note_system_bio(self, system: str, bio_signals: int) -> None:
+        """Biological из Spansh dump → хопы маршрута."""
+        key = system.strip().lower()
+        if not key:
+            return
+        self._bio_stats[key] = max(0, int(bio_signals))
+        for hop in self.route.hops:
+            if hop.system.lower() == key:
+                hop.spansh_bio = self._bio_stats[key]
 
     def note_local_system(self, system: "System") -> None:
         """Система из своего кэша/журнала → хопы маршрута (состав и «открыл я»)."""

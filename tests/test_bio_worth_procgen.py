@@ -189,6 +189,28 @@ class BoxelHuntTests(unittest.TestCase):
 
 
 class BioSearchTests(unittest.TestCase):
+    def test_bio_count_from_dump_payload(self):
+        from edhud import biosearch
+
+        payload = {
+            "system": {
+                "bodies": [
+                    {
+                        "name": "A 1",
+                        "signals": {
+                            "signals": {"$SAA_SignalType_Biological;": 3},
+                            "updateTime": "2024-01-01T00:00:00Z",
+                        },
+                    },
+                    {
+                        "name": "A 2",
+                        "signals": {"signals": {"$SAA_SignalType_Geological;": 2}},
+                    },
+                ]
+            }
+        }
+        self.assertEqual(biosearch.bio_count_from_dump_payload(payload), 3)
+
     def test_hunt_bio_aggregates_systems(self):
         from edhud import biosearch, miningsearch
         from edhud.store import SystemStore

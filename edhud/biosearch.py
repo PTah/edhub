@@ -18,6 +18,8 @@ DEFAULT_BIO_RADIUS_LY = 200.0
 _PAGES = 2
 _SIZE = 500
 _TIMEOUT = 12.0
+_DUMP = "https://spansh.co.uk/api/dump/"
+_BIO_CACHE: dict[str, int] = {}
 
 
 @dataclass(frozen=True)
@@ -177,3 +179,80 @@ def next_bio(systems: list[BioSystem]) -> BioSystem | None:
         if not system.visited:
             return system
     return systems[0] if systems else None
+
+
+def bio_count_from_dump_payload(data: dict | None) -> int:
+    """Сумма Biological по ответу Spansh ``/api/dump/{id64}``."""
+    if not isinstance(data, dict):
+        return 0
+    system = data.get("system") if isinstance(data.get("system"), dict) else data
+    bodies = system.get("bodies") if isinstance(system, dict) else None
+    if not isinstance(bodies, list):
+        return 0
+    total = 0
+    for body in bodies:
+        if not isinstance(body, dict):
+            continue
+        block = body.get("signals")
+        if isinstance(block, dict):
+            inner = block.get("signals")
+            if isinstance(inner, dict):
+                for key, value in inner.items():
+                    if "Biological" in str(key):
+                        try:
+                            total += int(value or 0)
+                        except (TypeError, ValueError):
+                            pass
+            for key, value in block.items():
+                if key == "signals":
+                    continue
+                if "Biological" in str(key):
+                    try:
+                        total += int(value or 0)
+                    except (TypeError, ValueError):
+                        pass
+        elif isinstance(block, list):
+            for item in block:
+                if not isinstance(item, dict):
+                    continue
+                label = str(item.get("name") or item.get("Type") or "")
+                if "Biological" not in label:
+                    continue
+                try:
+                    total += int(item.get("count") or item.get("Count") or 0)
+                except (TypeError, ValueError):
+                    pass
+    return total
+
+
+def system_bio_signals(address: int | None, name: str | None = None) -> int | None:
+    """Biological в системе по Spansh dump. ``None`` — сеть/нет id; ``0`` — нет био."""
+    from .remote import _http_json
+
+    key = ""
+    if address is not None:
+        try:
+            key = f"id:{int(address)}"
+        except (TypeError, ValueError):
+            key = ""
+    if not key and name:
+        key = f"name:{(name or '').strip().lower()}"
+    if not key:
+        return None
+    if key in _BIO_CACHE:
+        return _BIO_CACHE[key]
+    if address is None:
+        return None
+    try:
+        data = _http_json(f"{_DUMP}{int(address)}", timeout=_TIMEOUT)
+    except Exception:
+        return None
+    if data is None:
+        # системы нет в каталоге — кэшируем как 0, чтобы не долбить API
+        _BIO_CACHE[key] = 0
+        return 0
+    count = bio_count_from_dump_payload(data)
+    _BIO_CACHE[key] = count
+    if name:
+        _BIO_CACHE[f"name:{name.strip().lower()}"] = count
+    return count

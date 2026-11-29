@@ -2,15 +2,15 @@
 import subprocess
 import sys
 
-VERSION = "1.10.7"
+VERSION = "1.10.8"
 
-NOTES = """**1.10.7: Worth Next — поиск био по XYZ, радиус ~200 ly**
+NOTES = """**1.10.8: Worth радиус вручную + био на Route**
 
-- Для целины вроде Coetl QR-D b45-1 Spansh часто даёт 400 на поиск по имени.
-- Теперь ищем по координатам журнала; радиус по умолчанию 200 ly.
-- Не зависает на «looking for Biological…».
+- В Worth можно задать радиус поиска Biological (10…2000 ly).
+- На вкладке Route — колонка «Био» из Spansh dump; системы с био подсвечены.
+- Нижняя таблица Worth: известные Spansh-системы с био, не прогноз целины.
 
-Version 1.10.7."""
+Version 1.10.8."""
 
 ASSETS = [
     rf"dist\EDHUD-portable-{VERSION}.zip",

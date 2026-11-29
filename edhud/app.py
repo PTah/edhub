@@ -147,6 +147,8 @@ class App:
         self._carrier_lookup_at = 0.0
         self._route_disc_busy = False
         self._route_disc_key: tuple | None = None
+        self._route_bio_busy = False
+        self._route_bio_key: tuple | None = None
         self._fullscreen_warned = False
 
     def _make_remote_client(self) -> remote.RemoteClient | None:
@@ -349,6 +351,7 @@ class App:
             self.stats.note(self.watcher.current_file if self.watcher else None, self.state)
             self._lookup_carrier_pos()
             self._lookup_route_discoverers()
+            self._lookup_route_bio()
             self.autosave()
             if self.overlay is not None:
                 view = hudmodel.build_view(
@@ -463,6 +466,51 @@ class App:
             self._ui(apply)
 
         threading.Thread(target=work, name="edhud-route-disc", daemon=True).start()
+
+    def _lookup_route_bio(self) -> None:
+        """Для хопов маршрута без spansh_bio — спросить Spansh dump (пакетами)."""
+        if not self.cfg.allow_network or not self.cfg.remote_enabled:
+            return
+        if self._route_bio_busy:
+            return
+        pending: list[tuple[str, int | None]] = []
+        for hop in self.state.route.hops:
+            key = hop.system.lower()
+            if key in self.state._bio_stats or hop.spansh_bio is not None:
+                continue
+            if hop.address is None:
+                continue
+            pending.append((hop.system, hop.address))
+        route_key = tuple(h.system.lower() for h in self.state.route.hops)
+        if not pending:
+            self._route_bio_key = route_key
+            return
+        batch = pending[:5]
+        self._route_bio_busy = True
+
+        def work() -> None:
+            from . import biosearch
+
+            results: list[tuple[str, int | None]] = []
+            for name, address in batch:
+                try:
+                    count = biosearch.system_bio_signals(address, name)
+                except Exception:
+                    count = None
+                results.append((name, count))
+
+            def apply() -> None:
+                self._route_bio_busy = False
+                for name, count in results:
+                    if count is None:
+                        continue
+                    self.state.note_system_bio(name, count)
+                if len(pending) <= len(batch):
+                    self._route_bio_key = route_key
+
+            self._ui(apply)
+
+        threading.Thread(target=work, name="edhud-route-bio", daemon=True).start()
 
     def _lookup_carrier_pos(self) -> None:
         """CarrierLocation/прыжок носителя без StarPos — координаты с EDSM/Spansh."""

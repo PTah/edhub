@@ -68,6 +68,7 @@ _ROUTE_SPEC = (
     ("idx", "#", 48, "center"),
     ("system", "col.system", 240, "w"),
     ("star", "col.star", 70, "center"),
+    ("bio", "col.bio", 50, "center"),
     ("ly", "col.ly", 110, "e"),
     ("bodies", "col.bodies", 160, "w"),
     ("opened", "col.opened", 140, "w"),
@@ -1760,6 +1761,7 @@ class MainWindow:
                 h.edsm_planets,
                 h.edsm_bodies,
                 h.edsm_missing,
+                h.spansh_bio,
             )
             for h in state.route.hops
         )
@@ -1804,6 +1806,7 @@ class MainWindow:
                 h.edsm_planets,
                 h.edsm_bodies,
                 h.edsm_missing,
+                h.spansh_bio,
             )
             for h in state.route.hops
         )
@@ -2625,16 +2628,21 @@ class MainWindow:
             self._ui_family,
             self._ui_size + (1 if tag == "here" or jump in ("-< ", "-> ") else 0),
         )
+        bio_n = hop.spansh_bio
+        bio_text = "—" if bio_n is None else (str(bio_n) if bio_n > 0 else "0")
+        bio_fg = COLORS["ok"] if (bio_n or 0) > 0 else fg
+        sys_fg = COLORS["ok"] if (bio_n or 0) > 0 and tag != "done" else fg
         cells = [
             str(row + 1),
             f"{mark}{hop.system}",
             hop.star_class or "—",
+            bio_text,
             ly_text,
             _route_bodies_cell(hop, here=(tag == "here"), system=state.system),
             hop.opened_label(state.cmdr or getattr(self.cfg, "edsm_commander", None)),
         ]
         opened_fg = COLORS["gold"] if hop.discovered_by_me else fg
-        fgs = [fg, fg, fg, fg, fg, opened_fg]
+        fgs = [fg, sys_fg, fg, bio_fg, fg, fg, opened_fg]
         return cells, fgs, font
 
     def _route_apply_row(self, row: int, data: dict) -> bool:
