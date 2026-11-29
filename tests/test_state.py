@@ -2427,6 +2427,48 @@ class BioBoardTests(unittest.TestCase):
         headers = [line for line in board.lines if "×" in line.text and "итого" not in line.text]
         self.assertEqual(len(headers), 2)
 
+    def test_unlock_with_sticky_atmosphere_restores_system_bio(self):
+        """Сняли лок, но in_atmosphere+lat ещё залипли — всё равно сводка системы, не одна планета."""
+        from edhud.model import FLAG_HAS_LAT_LONG
+
+        state = GameState()
+        self._icy(state, 1, 4)
+        second = self._icy(state, 2, 2)
+        second.name = "Test 2"
+        state.in_atmosphere = True
+        state.apply_status(
+            {
+                "Flags": FLAG_HAS_LAT_LONG,
+                "BodyID": 1,
+                "BodyName": "Test 1",
+                "Latitude": 10.0,
+                "Longitude": 20.0,
+                "Altitude": 5_000,
+                "Destination": {"System": 1, "Body": 1, "Name": "Test 1"},
+            }
+        )
+        board = hudmodel.build_bio_board(state)
+        assert board is not None
+        self.assertTrue(board.title.startswith("1 · био ×4"), board.title)
+
+        state.apply_status(
+            {
+                "Flags": FLAG_HAS_LAT_LONG,
+                "BodyID": 1,
+                "BodyName": "Test 1",
+                "Latitude": 10.0,
+                "Longitude": 20.0,
+                "Altitude": 5_000,
+            }
+        )
+        self.assertTrue(state.in_atmosphere)
+        board = hudmodel.build_bio_board(state)
+        self.assertIsNotNone(board)
+        assert board is not None
+        self.assertEqual(board.title, "биосигналы ×6")
+        headers = [line for line in board.lines if "×" in line.text and "итого" not in line.text]
+        self.assertEqual(len(headers), 2)
+
     def test_dss_without_destination_shows_system_bio(self):
         """DSS (GuiFocus 10) без лока не должен залипать на last_fss_body_id."""
         state = GameState()

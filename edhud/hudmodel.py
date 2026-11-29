@@ -731,10 +731,10 @@ def _own_bio_bodies(state: GameState) -> list[Body]:
 
 
 def _player_body(state: GameState) -> Body | None:
-    """Тело, на котором командир реально «сидит» (посадка / SRV / пешком / атмосфера).
+    """Тело, на котором командир реально «сидит» (посадка / SRV / пешком / глид).
 
-    Одних Latitude/BodyID мало: они есть в орбитальном круизе и при наведении
-    цели. Иначе после снятия цели панель био так и остаётся на одной планете.
+    Атмосфера + lat сами по себе не считаются: они залипают после снятия цели
+    и снова держат карточку одной планеты вместо сводки системы.
     """
     status = state.status
     body = state.system.bodies.get(status.body_id) if status.body_id is not None else None
@@ -748,8 +748,6 @@ def _player_body(state: GameState) -> Body | None:
     if body is None:
         return None
     if status.landed or status.srv or status.glide or state.mode == "OnFoot":
-        return body
-    if state.in_atmosphere and status.has_lat_long:
         return body
     return None
 
@@ -800,7 +798,7 @@ def _focus_bio_body(state: GameState) -> Body | None:
     if not own:
         return None
 
-    # лок звезды / системы → сводка (не держим «атмосферную» карточку)
+    # лок звезды / системы → сводка (без карточки «по атмосфере»)
     if status.destination_body == 0:
         return None
 
@@ -816,11 +814,7 @@ def _focus_bio_body(state: GameState) -> Body | None:
     if locked is not None:
         return locked
 
-    # мягкий «на теле» (атмосфера + lat) — только без лока звезды и без force
-    here = _player_body(state)
-    if here is not None:
-        return here if _has_bio(here) else None
-
+    # снятие цели / нет лока: атмосфера больше не фокусит одну планету
     if status.gui_focus == 9:
         last = own.get(state.last_fss_body_id or -1)
         if last is not None:
@@ -1122,12 +1116,11 @@ def build_bio_board(state: GameState) -> BioBoard | None:
     if state.bio_panel_suppressed():
         return None
     focus = _focus_bio_body(state)
-    # после взлёта / лока звезды player_body может ещё «залипать» — сводку не прячем
+    # на поверхности без био — сводку системы не показываем (взлёт / лок звезды — исключение)
     if focus is None and _player_body(state) is not None:
         force = getattr(state, "bio_force_system", False)
         star_lock = state.status.destination_body == 0
         if not force and not star_lock:
-            # стоим на теле без биологии: сводку системы здесь не показываем
             return None
     bodies = _own_bio_bodies(state)
     if not bodies and focus is None:
