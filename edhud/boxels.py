@@ -176,7 +176,7 @@ def _known_serials_from_store(store, boxel: BoxelRef) -> set[int]:
     return found
 
 
-def _spansh_boxel_systems(prefix: str, *, timeout: float = 20.0) -> list[dict]:
+def _spansh_boxel_systems(prefix: str, *, timeout: float = 12.0) -> list[dict]:
     """Системы Spansh с именем ``prefix*`` (как SrvSurvey getBoxelSystems)."""
     from .remote import _http_json
 
@@ -184,7 +184,8 @@ def _spansh_boxel_systems(prefix: str, *, timeout: float = 20.0) -> list[dict]:
     out: list[dict] = []
     page = 0
     size = 200
-    while page < 25:
+    # боксель редко >200 систем; 2 страницы + короткий timeout — UI не висит
+    while page < 2:
         payload = {
             "filters": {"name": {"value": query}},
             "sort": [{"name": {"direction": "asc"}}],
@@ -307,7 +308,7 @@ def _spansh_near(
     origin: tuple[float, float, float],
     radius_ly: float,
     *,
-    timeout: float = 20.0,
+    timeout: float = 12.0,
 ) -> list[dict]:
     """Системы Spansh в шаре (для соседних бокселей)."""
     from .remote import _http_json
@@ -315,7 +316,7 @@ def _spansh_near(
     out: list[dict] = []
     page = 0
     size = 200
-    while page < 10:
+    while page < 2:
         payload = {
             "filters": {"distance": {"min": "0", "max": str(int(math.ceil(radius_ly)))}},
             "sort": [{"distance": {"direction": "asc"}}],

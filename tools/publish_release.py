@@ -2,16 +2,14 @@
 import subprocess
 import sys
 
-VERSION = "1.10.3"
+VERSION = "1.10.4"
 
-NOTES = """**1.10.3: Worth Next — Spansh max-serial (как SrvSurvey)**
+NOTES = """**1.10.4: быстрее Worth Next (Spansh)**
 
-- Next больше не выдумывает serial’ы: берём max из Spansh prefix* /
-  локального кэша / текущей системы и перечисляем только 0…max.
-- Имена и XYZ — через procgen; «дыра» = есть в Forge, нет в каталоге Spansh.
-- Без сети — только 0…n2 текущей системы (точное правило Stellar Forge).
+- Ограничены страницы/таймаут Spansh (~до 12 с на запрос, 1–2 страницы).
+- UI не зависает на «Loading…» минутами при медленной сети.
 
-Version 1.10.3."""
+Version 1.10.4."""
 
 ASSETS = [
     rf"dist\EDHUD-portable-{VERSION}.zip",
