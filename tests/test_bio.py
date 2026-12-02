@@ -114,6 +114,23 @@ class PredictionTests(unittest.TestCase):
         body.atmosphere = "no atmosphere"
         self.assertIsNone(body.atmosphere_type)
 
+    def test_atmosphere_label_keeps_density(self):
+        """В колонке нужно не «Neon», а «Thin Neon»: thin/thick/hot были потеряны."""
+        system = self._system()
+        body = self._icy_body(system)
+        self.assertEqual(body.atmosphere_density, "Thin")
+        self.assertEqual(body.atmosphere_label, "Thin Neon")
+        body.atmosphere = "hot thick carbon dioxide atmosphere"
+        body.atmosphere_type_hint = None
+        self.assertEqual(body.atmosphere_density, "Hot thick")
+        self.assertEqual(body.atmosphere_label, "Hot thick Carbon dioxide")
+        # rich-газ журнал пишет слитно — в таблице снова с пробелом
+        body.atmosphere = "thin carbon dioxide rich atmosphere"
+        self.assertEqual(body.atmosphere_label, "Thin Carbon dioxide rich")
+        body.atmosphere = ""
+        body.atmosphere_type_hint = "None"
+        self.assertIsNone(body.atmosphere_label)
+
     def _airless_body(self, system: System) -> Body:
         """Безвоздушное тело: атмо-строка пустая, hint «None» (как в журнале)."""
         body = Body(

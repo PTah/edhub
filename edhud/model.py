@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import calendar
 import math
+import re
 import time
 from datetime import datetime
 from dataclasses import dataclass, field
@@ -44,6 +45,10 @@ FLAG_IN_FIGHTER = 1 << 25
 FLAG2_GLIDE = 1 << 12
 # ниже этого (м) считаем, что ещё в атмосфере / у поверхности
 ATMOSPHERE_ALT_M = 100_000.0
+# Слова степени в строке Atmosphere из журнала: «thin neon rich atmosphere».
+# Тип (atmosType) их не содержит — только газ, поэтому держим отдельно.
+_ATMOSPHERE_DENSITY = frozenset({"no", "thin", "thick", "hot", "cold", "standard"})
+_ATMOSPHERE_EMPTY = frozenset({"", "no", "none", "noatmosphere", "n/a", "unknown"})
 # свет.секунда в метрах — для оценки дальности DSS
 LS_M = 299_792_458.0
 # HUD: «OUT OF RANGE» → «TOO FAST» ≈ когда диск ~7° (эмпирика ~0.35 ls у Земли).
@@ -527,20 +532,50 @@ class Body:
     @property
     def atmosphere_type(self) -> str | None:
         """Тип атмосферы в нотации критериев: "thin neon atmosphere" -> "Neon"."""
-        if self.atmosphere_type_hint:
-            hint = str(self.atmosphere_type_hint).strip()
-            if hint and hint.lower() not in {"none", "noatmosphere", "n/a"}:
-                return hint
-        if not self.atmosphere:
+        for source in (self.atmosphere_type_hint, self.atmosphere):
+            if source is None:
+                continue
+            raw = str(source).strip()
+            text = raw.lower().replace("-", " ").replace(" atmosphere", "").strip()
+            if not text or text in _ATMOSPHERE_EMPTY:
+                continue
+            words = [
+                w
+                for w in raw.replace("-", " ").split()
+                if w.lower() not in _ATMOSPHERE_DENSITY and w.lower() != "atmosphere"
+            ]
+            if not words:
+                continue
+            # NeonRich / CarbonDioxide из журнала — одно слово, не пересобирать
+            if len(words) == 1:
+                word = words[0]
+                return word if word[:1].isupper() else word.capitalize()
+            return "".join(w.capitalize() for w in words)
+        return None
+
+    @property
+    def atmosphere_density(self) -> str | None:
+        """Степень плотности из журнальной строки: "hot thick ... atmosphere" -> "Hot thick"."""
+        for source in (self.atmosphere, self.atmosphere_type_hint):
+            if not source:
+                continue
+            words = str(source).lower().replace("-", " ").replace(" atmosphere", "").split()
+            found = [w for w in words if w in _ATMOSPHERE_DENSITY]
+            if found and found != ["no"]:
+                return " ".join(w.capitalize() if i == 0 else w for i, w in enumerate(found))
+        return None
+
+    @property
+    def atmosphere_label(self) -> str | None:
+        """«Thin Neon», «Thick Carbon dioxide rich» — для колонки таблицы тел."""
+        gas = self.atmosphere_type
+        if not gas:
             return None
-        text = self.atmosphere.lower().replace("-", " ").replace(" atmosphere", "").strip()
-        for prefix in ("no ", "thin ", "thick "):
-            if text.startswith(prefix):
-                text = text[len(prefix):]
-        words = [w for w in text.split() if w and w not in ("thin", "thick")]
-        if not words or words == ["no"] or words == ["none"]:
-            return None
-        return "".join(w.capitalize() for w in words)
+        # CarbonDioxideRich из журнала → «Carbon dioxide rich», как пишет игра
+        words = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", gas).split()
+        name = " ".join((w[:1].upper() + w[1:].lower()) if i == 0 else w.lower() for i, w in enumerate(words))
+        density = self.atmosphere_density
+        return f"{density} {name}" if density else name
 
     def to_persist(self) -> dict:
         data = {k: v for k, v in self.__dict__.items() if k != "organisms"}

@@ -50,7 +50,7 @@ _BODY_SPEC = (
     ("belt", "", 28, "center"),
     ("name", "col.name", 200, "w"),
     ("type", "col.type", 140, "w"),
-    ("atmos", "col.atmos", 110, "w"),
+    ("atmos", "col.atmos", 150, "w"),
     ("temp", "col.temp", 110, "e"),
     ("bio", "col.bio", 50, "center"),
     ("guess", "col.guess", 220, "w"),
@@ -119,6 +119,23 @@ def _temp(value: float | None) -> str:
     if value is None:
         return "—"
     return f"{value:,.0f} K".replace(",", " ")
+
+
+def _atmosphere_tip(body: Body) -> str | None:
+    """Подсказка ячейки «Атмосфера»: полная строка журнала и состав газов."""
+    lines: list[str] = []
+    if body.atmosphere:
+        lines.append(str(body.atmosphere))
+    if body.atmosphere_composition:
+        parts = sorted(body.atmosphere_composition.items(), key=lambda item: -float(item[1] or 0))
+        text = ", ".join(f"{name} {value:g}%" for name, value in parts)
+        lines.append(t("tip.atmo_composition", parts=text))
+    if not lines:
+        # просканировано и атмосферы нет — говорим прямо, «—» иначе не отличить от пробела
+        if body.atmosphere is not None or body.atmosphere_type_hint:
+            return t("tip.atmo_none")
+        return None
+    return "\n".join(lines)
 
 
 def _route_bodies_cell(hop, *, here: bool, system) -> str:
@@ -2737,7 +2754,7 @@ class MainWindow:
         values = {
             "name": body.name or f"#{body.body_id}",
             "type": _type_of(body),
-            "atmos": body.atmosphere_type or body.atmosphere or "—",
+            "atmos": body.atmosphere_label or body.atmosphere or "—",
             "temp": _temp(body.surface_temp),
             "bio": bio_text,
             "guess": guess,
@@ -2791,6 +2808,8 @@ class MainWindow:
                 tips[key] = minerals_tip
             elif key == "dss":
                 tips[key] = dss_tip
+            elif key == "atmos":
+                tips[key] = _atmosphere_tip(body)
             else:
                 tips[key] = None
         sig = (
