@@ -21,7 +21,7 @@ from typing import Any
 from .i18n import t
 
 from . import codex, galaxy
-from .carrier import jump_tritium_cost, space_usage_used
+from .carrier import CARRIER_JUMP_COOLDOWN_SEC, jump_tritium_cost, space_usage_used
 from .mining import format_hotspots, format_hotspots_tip  # noqa: F401 — re-export
 from .mining import ring_density as mining_ring_density
 from .miningstats import MiningMetrics
@@ -733,6 +733,8 @@ class Carrier:
     jump_dest_address: int | None = None
     jump_dest_body_id: int | None = None
     jump_departure: float | None = None
+    # unix: до этого момента носитель «остывает» после прыжка (~5 мин)
+    jump_cooldown_until: float | None = None
     # тритий в топливном отсеке носителя (CarrierStats/CarrierDepositFuel), тонн
     fuel_level: float | None = None
     fuel_capacity: float | None = None
@@ -754,6 +756,16 @@ class Carrier:
             return None
         left = float(self.jump_departure) - (time.time() if now is None else now)
         return max(0.0, left)
+
+    def cooldown_remaining(self, now: float | None = None) -> float | None:
+        """Секунд остывания после прыжка; None — не остывает / уже готово."""
+        until = self.jump_cooldown_until
+        if until is None:
+            return None
+        left = float(until) - (time.time() if now is None else now)
+        if left <= 0:
+            return None
+        return left
 
 
 @dataclass
@@ -1360,6 +1372,7 @@ class GameState:
         self.bio_hidden_until_fss = True
         self._consume_jump_fuel(e.get("SystemAddress"), e.get("StarPos"))
         self._clear_carrier_jump()
+        self._arm_carrier_cooldown(_journal_ts(e.get("timestamp")))
         self._move_carrier(e.get("StarSystem"), e.get("SystemAddress"), e.get("BodyID"), e.get("StarPos"))
 
     def _on_fsdjump(self, e: dict) -> None:
@@ -1404,9 +1417,13 @@ class GameState:
     def _on_carrierlocation(self, e: dict) -> None:
         self.carrier.carrier_id = e.get("CarrierID") or self.carrier.carrier_id
         # после офлайн-прыжка игра шлёт CarrierLocation в новую систему — списываем тритий
+        arrived = False
         if self.carrier.jump_pending:
             self._consume_jump_fuel(e.get("SystemAddress"), e.get("StarPos"))
+            arrived = True
         self._clear_carrier_jump()
+        if arrived:
+            self._arm_carrier_cooldown(_journal_ts(e.get("timestamp")))
         self._move_carrier(e.get("StarSystem"), e.get("SystemAddress"), e.get("BodyID"), e.get("StarPos"))
 
     def _on_carrierjumprequest(self, e: dict) -> None:
@@ -1425,6 +1442,8 @@ class GameState:
         dep = _journal_ts(e.get("DepartureTime"))
         # без времени в журнале не двигаем сразу — иначе «прыжок» пропадает из UI
         self.carrier.jump_departure = dep if dep is not None else time.time() + 15 * 60
+        # заложили следующий — остывание уже не актуально
+        self.carrier.jump_cooldown_until = None
         self.apply_due_carrier_jump()
 
     def _on_carrierjumpcancelled(self, e: dict) -> None:
@@ -1448,6 +1467,11 @@ class GameState:
         self.carrier.jump_dest_address = None
         self.carrier.jump_dest_body_id = None
         self.carrier.jump_departure = None
+
+    def _arm_carrier_cooldown(self, arrived_at: float | None = None) -> None:
+        """Старт 5‑минутного остывания после прибытия носителя."""
+        at = float(arrived_at) if arrived_at is not None else time.time()
+        self.carrier.jump_cooldown_until = at + CARRIER_JUMP_COOLDOWN_SEC
 
     def _consume_jump_fuel(self, dest_address=None, dest_pos=None) -> int | None:
         """Списать тритий за завершённый прыжок (оценка по формуле Spansh)."""
@@ -1484,6 +1508,8 @@ class GameState:
         body_id = self.carrier.jump_dest_body_id
         self._consume_jump_fuel(address, None)
         self._clear_carrier_jump()
+        # остывание от фактического DepartureTime, а не от момента тика
+        self._arm_carrier_cooldown(dep)
         self._move_carrier(system, address, body_id, None)
         return True
 

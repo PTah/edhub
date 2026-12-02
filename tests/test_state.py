@@ -809,6 +809,70 @@ class CarrierClickTests(unittest.TestCase):
         finally:
             root.destroy()
 
+    def test_carrier_cooldown_after_jump_shown_after_fuel(self):
+        import time
+        import tkinter as tk
+
+        from edhud.carrier import CARRIER_JUMP_COOLDOWN_SEC
+        from edhud.mainwindow import MainWindow
+
+        state = GameState()
+        state.carrier.carrier_id = 7
+        state.carrier.callsign = "GHY-7TZ"
+        state.carrier.system = "Home"
+        state.carrier.fuel_level = 800.0
+        state.carrier.fuel_capacity = 1000.0
+        state.apply(
+            {
+                "event": "CarrierJump",
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "CarrierID": 7,
+                "StationName": "GHY-7TZ",
+                "StarSystem": "Away",
+                "SystemAddress": 99,
+                "BodyID": 0,
+                "StarPos": [10, 0, 0],
+            }
+        )
+        left = state.carrier.cooldown_remaining()
+        self.assertIsNotNone(left)
+        self.assertGreater(left, CARRIER_JUMP_COOLDOWN_SEC - 5)
+        self.assertLessEqual(left, CARRIER_JUMP_COOLDOWN_SEC)
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            window = MainWindow(root)
+            window.update_state(state)
+            info = window.lbl_carrier_info.cget("text")
+            self.assertIn("тритий", info)
+            self.assertIn("остывание", info)
+            # остывание идёт сразу после трития
+            self.assertLess(info.index("тритий"), info.index("остывание"))
+            window.destroy()
+        finally:
+            root.destroy()
+
+    def test_carrier_jump_cancel_does_not_arm_cooldown(self):
+        state = GameState()
+        state.carrier.carrier_id = 7
+        state.carrier.system = "Home"
+        state.apply(
+            {
+                "event": "CarrierJumpRequest",
+                "CarrierID": 7,
+                "SystemName": "Away",
+                "SystemAddress": 2,
+                "DepartureTime": time.strftime(
+                    "%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 600)
+                ),
+            }
+        )
+        self.assertTrue(state.carrier.jump_pending)
+        state.apply({"event": "CarrierJumpCancelled", "CarrierID": 7})
+        self.assertFalse(state.carrier.jump_pending)
+        self.assertIsNone(state.carrier.cooldown_remaining())
+
     def test_mainwindow_copies_system_on_double_click(self):
         import tkinter as tk
 

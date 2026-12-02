@@ -21,6 +21,9 @@ from pathlib import Path
 
 from . import config, galaxy
 
+# После прибытия носителя ~5 минут нельзя заложить следующий прыжок.
+CARRIER_JUMP_COOLDOWN_SEC = 5 * 60
+
 
 def space_usage_used(space: dict | None) -> float | None:
     """Занятая ёмкость трюма из CarrierStats.SpaceUsage (как «Used Capacity» у Spansh)."""
@@ -79,6 +82,7 @@ class CarrierFuelStore:
             "cargo_used": _as_float(raw.get("cargo_used")),
             "system": str(raw.get("system") or ""),
             "address": _as_int(raw.get("address")),
+            "cooldown_until": _as_float(raw.get("cooldown_until")),
             "updated": _as_float(raw.get("updated")) or 0.0,
         }
 
@@ -100,6 +104,9 @@ class CarrierFuelStore:
         fuel = getattr(carrier, "fuel_level", None)
         if fuel is None:
             return False
+        cool = _as_float(getattr(carrier, "jump_cooldown_until", None))
+        if cool is not None and cool <= time.time():
+            cool = None
         payload = {
             "id": _as_int(getattr(carrier, "carrier_id", None)),
             "callsign": str(getattr(carrier, "callsign", "") or ""),
@@ -109,6 +116,7 @@ class CarrierFuelStore:
             "cargo_used": _as_float(getattr(carrier, "cargo_used", None)),
             "system": str(getattr(carrier, "system", "") or ""),
             "address": _as_int(getattr(carrier, "address", None)),
+            "cooldown_until": cool,
             "updated": time.time(),
         }
         same = (
@@ -118,6 +126,7 @@ class CarrierFuelStore:
             and self.data.get("callsign") == payload["callsign"]
             and self.data.get("system") == payload["system"]
             and self.data.get("address") == payload["address"]
+            and _as_float(self.data.get("cooldown_until")) == payload["cooldown_until"]
         )
         if same:
             return False
@@ -126,32 +135,35 @@ class CarrierFuelStore:
         return True
 
     def seed(self, carrier) -> bool:
-        """Подставить сохранённый остаток, если игра его ещё не рассказала."""
-        fuel = self.data.get("fuel")
-        if fuel is None:
-            return False
-        if getattr(carrier, "fuel_level", None) is not None:
-            return False
+        """Подставить сохранённый остаток/остывание, если игра ещё не рассказала."""
         saved_id = _as_int(self.data.get("id"))
         carrier_id = _as_int(getattr(carrier, "carrier_id", None))
         if saved_id is not None and carrier_id is not None and saved_id != carrier_id:
             return False  # это чужой/старый носитель
-        carrier.fuel_level = float(fuel)
-        if self.data.get("capacity"):
-            carrier.fuel_capacity = float(self.data["capacity"])
-        if self.data.get("cargo_used") is not None:
-            carrier.cargo_used = float(self.data["cargo_used"])
-        if not getattr(carrier, "carrier_id", None) and saved_id is not None:
-            carrier.carrier_id = saved_id
-        if not getattr(carrier, "callsign", None) and self.data.get("callsign"):
-            carrier.callsign = self.data["callsign"]
-        if not getattr(carrier, "name", None) and self.data.get("name"):
-            carrier.name = self.data["name"]
-        if not getattr(carrier, "system", None) and self.data.get("system"):
-            carrier.system = self.data["system"]
-        if getattr(carrier, "address", None) is None and self.data.get("address") is not None:
-            carrier.address = int(self.data["address"])
-        return True
+        changed = False
+        fuel = self.data.get("fuel")
+        if fuel is not None and getattr(carrier, "fuel_level", None) is None:
+            carrier.fuel_level = float(fuel)
+            if self.data.get("capacity"):
+                carrier.fuel_capacity = float(self.data["capacity"])
+            if self.data.get("cargo_used") is not None:
+                carrier.cargo_used = float(self.data["cargo_used"])
+            if not getattr(carrier, "carrier_id", None) and saved_id is not None:
+                carrier.carrier_id = saved_id
+            if not getattr(carrier, "callsign", None) and self.data.get("callsign"):
+                carrier.callsign = self.data["callsign"]
+            if not getattr(carrier, "name", None) and self.data.get("name"):
+                carrier.name = self.data["name"]
+            if not getattr(carrier, "system", None) and self.data.get("system"):
+                carrier.system = self.data["system"]
+            if getattr(carrier, "address", None) is None and self.data.get("address") is not None:
+                carrier.address = int(self.data["address"])
+            changed = True
+        cool = _as_float(self.data.get("cooldown_until"))
+        if cool is not None and cool > time.time() and getattr(carrier, "jump_cooldown_until", None) is None:
+            carrier.jump_cooldown_until = cool
+            changed = True
+        return changed
 
     def find_in_journals(self, folder, limit: int = 6) -> bool:
         """Найти последний `CarrierStats`/`DepositFuel` в свежих журналах."""
@@ -172,6 +184,7 @@ class CarrierFuelStore:
             "cargo_used": snapshot.get("cargo_used"),
             "system": snapshot.get("system") or self.data.get("system") or "",
             "address": snapshot.get("address") if snapshot.get("address") is not None else self.data.get("address"),
+            "cooldown_until": _as_float(self.data.get("cooldown_until")),
             "updated": time.time(),
         }
         if (
@@ -205,6 +218,7 @@ class CarrierFuelStore:
         from_pos = None
         positions: dict[int, tuple[float, float, float]] = {}
         pending: dict | None = None
+        last_jump_at: float | None = None
 
         for event in events:
             etype = event.get("event")
@@ -283,6 +297,7 @@ class CarrierFuelStore:
                         moved = pending["from_system"].lower() != new_system.lower()
                     if dest_ok or moved:
                         fuel = _apply_pending_jump_fuel(fuel, pending, new_pos, new_address)
+                        last_jump_at = _event_ts(event.get("timestamp")) or time.time()
                         pending = None
                 system = new_system or system
                 if new_address is not None:
@@ -308,6 +323,7 @@ class CarrierFuelStore:
                     positions.get(pending["address"]) if pending.get("address") is not None else None,
                     pending.get("address"),
                 )
+                last_jump_at = float(dep)
                 if pending.get("dest"):
                     system = pending["dest"]
                 if pending.get("address") is not None:
@@ -315,6 +331,11 @@ class CarrierFuelStore:
 
         if fuel is None:
             return False
+        cool = None
+        if last_jump_at is not None:
+            until = float(last_jump_at) + CARRIER_JUMP_COOLDOWN_SEC
+            if until > time.time():
+                cool = until
         payload = {
             "id": carrier_id,
             "callsign": callsign,
@@ -324,6 +345,7 @@ class CarrierFuelStore:
             "cargo_used": cargo_used,
             "system": system,
             "address": address,
+            "cooldown_until": cool,
             "updated": time.time(),
         }
         same = (
@@ -331,6 +353,7 @@ class CarrierFuelStore:
             and _as_float(self.data.get("cargo_used")) == payload["cargo_used"]
             and self.data.get("system") == payload["system"]
             and self.data.get("address") == payload["address"]
+            and _as_float(self.data.get("cooldown_until")) == payload["cooldown_until"]
         )
         if same:
             return False

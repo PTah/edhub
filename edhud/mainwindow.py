@@ -1923,6 +1923,7 @@ class MainWindow:
             state.carrier.jump_from_system,
             state.carrier.jump_dest_system,
             state.carrier.jump_departure,
+            state.carrier.jump_cooldown_until,
             state.fsd_target,
             state.jump_dest,
             bool(state.jumping_away),
@@ -2165,10 +2166,14 @@ class MainWindow:
                     if jumping
                     else t("win.carrier_fuel_nocap", level=level)
                 )
+        # остывание после прыжка — сразу после остатка трития
+        cool = None if jumping else carrier.cooldown_remaining()
+        if cool is not None:
+            parts.append(t("win.carrier_cool", time=_fmt_clock(cool)))
         self.lbl_carrier_info.configure(
-            # при прыжке каждая часть уже начинается с запятой — клеим подряд
+            # при прыжке запятая уже начинается с подписи — без точки
             text=("".join(parts) if jumping else " · ".join(parts)) if parts else "",
-            fg=COLORS["warn"] if left is not None else COLORS["muted"],
+            fg=COLORS["warn"] if left is not None or cool is not None else COLORS["muted"],
         )
 
     def _tick_carrier(self) -> None:
