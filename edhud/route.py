@@ -255,8 +255,17 @@ class Route:
 
     @property
     def total_jumps(self) -> int:
+        """Всего прыжков по маршруту.
+
+        Для маршрута из игры (NavRoute) у точек нет счётчика прыжков, и число
+        систем на единицу больше числа прыжков: путь из 94 систем — это 93
+        прыжка. Раньше сюда падал len(hops), и шапка писала «~94 jumps», пока
+        HUD показывал «из 93».
+        """
         total = sum(hop.jumps for hop in self.hops)
-        return total or len(self.hops)
+        if total:
+            return total
+        return max(0, len(self.hops) - 1)
 
     # ------------------------------------------------------------- прогресс
     def index_of(self, system: str | None) -> int | None:

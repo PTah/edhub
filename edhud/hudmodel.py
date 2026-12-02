@@ -130,7 +130,10 @@ def _route_row(state: GameState, cfg) -> tuple[Row, tuple[int, int], list[bool],
     remaining_ly = route.distance_remaining(system, state.position)
 
     row.segments.append(Segment(t("hud.route"), "dim"))
-    row.segments.append(Segment(f"{done}/{total}", "fg"))
+    # Номер точки, как в таблице Route (строка № 11 = 11-я точка), а не число
+    # пройденных прыжков: иначе HUD писал «10/93», пока таблица помечала 11-ю.
+    here_number = done + 1 if route.hops and route.index_of(system) is not None else done
+    row.segments.append(Segment(f"{here_number}/{len(route.hops)}", "fg"))
     if next_hop:
         star = f"{next_hop.star_class}" if next_hop.star_class else "?"
         row.segments.append(Segment("  →  ", "muted"))
@@ -139,7 +142,7 @@ def _route_row(state: GameState, cfg) -> tuple[Row, tuple[int, int], list[bool],
         if remaining:
             row.segments.append(Segment(t("hud.remaining"), "dim"))
             row.segments.append(
-                Segment(f"{remaining} {jumps_word(remaining)} {t('hud.of')} {total}", "text")
+                Segment(f"{remaining} {jumps_word(remaining)}", "text")
             )
             if remaining_ly:
                 row.segments.append(Segment(f" · {_ly(remaining_ly)} ly", "muted"))

@@ -101,7 +101,7 @@ class JournalPipelineTests(unittest.TestCase):
         route_row, body_row = view.route_row.text, view.body_row.text
         self.assertIn("МАРШРУТ", route_row)
         self.assertIn("HIP 36601", route_row)
-        self.assertIn("осталось 2 прыжка из ", route_row)
+        self.assertIn("осталось 2 прыжка", route_row)
         self.assertIn("ТЕЛО", body_row)
         self.assertIn("БИО", body_row)
         detail = "\n".join(row.text for row in view.detail)
@@ -1994,6 +1994,35 @@ class RouteMarkTests(unittest.TestCase):
             window.destroy()
         finally:
             root.destroy()
+
+
+class RouteNumberingTests(unittest.TestCase):
+    """HUD и таблица Route должны называть одну и ту же точку одинаково."""
+
+    def _state(self):
+        from edhud.route import Route
+
+        names = [f"Sys {i}" for i in range(1, 95)]
+        route = Route.from_names(names)
+        route.locked = True
+        state = GameState()
+        state.system.name = names[10]  # 11-я точка маршрута
+        state.route = route
+        return state, names
+
+    def test_hud_shows_route_point_number_not_passed_jumps(self):
+        from edhud import hudmodel
+
+        state, names = self._state()
+        view = hudmodel.build_view(state, Config(), expanded=False)
+        self.assertIn(f"11/{len(names)}", view.route_row.text)
+
+    def test_total_jumps_counts_jumps_between_systems(self):
+        from edhud.route import Route
+
+        names = [f"Sys {i}" for i in range(1, 95)]
+        route = Route.from_names(names)
+        self.assertEqual(route.total_jumps, len(names) - 1)
 
 
 class BodyColorTests(unittest.TestCase):
