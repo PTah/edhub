@@ -1,40 +1,49 @@
-# Uploading journal data (EDSM / EDDN / INARA)
+# Отправка журнала (EDSM / EDDN / INARA)
 
-EDHUD can push **live** Elite Dangerous journal events to community services.
-This is optional and controlled in **Settings**.
+EDHUD может **вживую** отправлять события журнала Elite Dangerous в сервисы
+сообщества. Это опционально и включается в **Настройках**.
 
-| Service | Setting | Credentials | What is sent |
+| Сервис | Настройка | Учётка | Что уходит |
 |---|---|---|---|
-| **EDSM** | Commander + API key | Personal EDSM key | Jumps with coordinates, scans, docking, FSS/SAA, etc. (`api-journal-v1`) |
-| **EDDN** | “Send to EDDN” checkbox | None | Live `Scan`, `FSDJump`, `Location`, `Docked`, `SAASignalsFound`, `FSSBodySignals`, `CodexEntry`, `FSSDiscoveryScan` → `https://eddn.edcd.io:4430/upload/` |
-| **INARA** | Commander + API key | Personal INARA key | Travel only: `FSDJump`, `Location`, `CarrierJump`, `Touchdown` → `https://inara.cz/inapi/v1/` |
+| **EDSM** | Commander + API key | Личный ключ EDSM | Прыжки с координатами, сканы, стыковка, FSS/SAA и т.п. (`api-journal-v1`) |
+| **EDDN** | Галочка «Отправлять в EDDN» | Не нужна | Живые `Scan`, `FSDJump`, `Location`, `Docked`, `SAASignalsFound`, `FSSBodySignals`, `CodexEntry`, `FSSDiscoveryScan` → `https://eddn.edcd.io:4430/upload/` |
+| **INARA** | Commander + API key | Личный ключ INARA | Только перемещения: `FSDJump`, `Location`, `CarrierJump`, `Touchdown` → `https://inara.cz/inapi/v1/` |
 
-**Spansh** has no public write API. It (and much of INARA’s body data) consumes the **EDDN** bus.
+У **Spansh** нет публичного API записи. Он (и часть данных тел в INARA) берёт
+поток из **EDDN**.
 
-## Requirements
+English: [data-uploads.en.md](data-uploads.en.md).
 
-* Network allowed in Settings (`allow_network`).
-* **Live** game only (Odyssey / Horizons 4.x). Legacy 3.8 is not uploaded.
-* Do not backfill old journals to EDDN/INARA (services ask for live data). EDSM may backfill position events (`FSDJump` / `Location` / `CarrierJump` with `StarPos`) once when enabled.
+## Требования
+
+* В настройках разрешена сеть (`allow_network`).
+* Только **Live** (Odyssey / Horizons 4.x). Legacy 3.8 не отправляется.
+* Не заливайте старые журналы в EDDN/INARA (сервисы ждут live-данные). EDSM
+  может один раз дослать позиционные события (`FSDJump` / `Location` /
+  `CarrierJump` с `StarPos`) при включении.
 
 ## EDDN
 
-* No API key. Header uses `uploaderID` = commander name, `softwareName` = `EDHUD`.
-* Success is recorded in `%LOCALAPPDATA%\EliteDangerousHUD\eddn-sent.json`.
-* Receiving the live feed (`eddn_enabled`) is separate from uploading (`eddn_upload`).
+* Без API-ключа. В заголовке: `uploaderID` = имя командира, `softwareName` = `EDHUD`.
+* Успехи пишутся в `%LOCALAPPDATA%\EliteDangerousHUD\eddn-sent.json`.
+* Приём живого фида (`eddn_enabled`) и отправка (`eddn_upload`) — разные флаги.
 
 ## EDSM
 
-* Needs commander name + API key from EDSM.
-* Progress: `edsm-sent.json`.
+* Нужны имя командира и API key из EDSM.
+* Прогресс: `edsm-sent.json`.
 
 ## INARA
 
-* Needs commander name + personal API key from [INARA settings](https://inara.cz/).
-* Request header uses `appName`: **`EDHUD`**. That name must be **whitelisted** by INARA (see [developer guide](https://inara.cz/elite/inara-api-devguide/)). Until then the API returns `This application has no access allowed`.
-* Body scans are **not** sent via INARA API; enable EDDN upload so INARA can pick them up from the bus.
-* Progress: `inara-sent.json`.
+* Нужны имя командира и персональный API key из [настроек INARA](https://inara.cz/).
+* В запросе `appName`: **`EDHUD`**. Имя должно быть **в whitelist** у INARA
+  (см. [developer guide](https://inara.cz/elite/inara-api-devguide/)). Иначе ответ:
+  `This application has no access allowed`.
+* Сканы тел **не** уходят через INARA API; включите отправку в EDDN, чтобы INARA
+  могла забрать их из шины.
+* Прогресс: `inara-sent.json`.
 
-## Privacy
+## Приватность
 
-Only events you generate in your own journal are uploaded. API keys stay in local `config.json` and are never committed to the repository.
+Уходят только события из вашего журнала. API-ключи лежат в локальном
+`config.json` и в репозиторий не коммитятся.

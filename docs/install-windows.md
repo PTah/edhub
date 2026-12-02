@@ -1,59 +1,72 @@
-# Install and run (Windows)
+# Установка и запуск (Windows)
 
-## What you get
+## Что получится
 
-Top-screen exploration overlay for Elite Dangerous, tray icon, optional uploads
-to EDSM / EDDN / INARA. Config and caches:
+Оверлей исследователя Elite Dangerous сверху экрана, иконка в трее, опциональная
+отправка данных в EDSM / EDDN / INARA. Настройки и кэш:
 `%LOCALAPPDATA%\EliteDangerousHUD\`.
 
-## Prerequisites
+| Что | Куда |
+|---|---|
+| Релизы | https://github.com/PTah/edhub/releases |
+| Конфиг | `%LOCALAPPDATA%\EliteDangerousHUD\config.json` |
+| Журналы игры | `%USERPROFILE%\Saved Games\Frontier Developments\Elite Dangerous` |
+
+## Что нужно заранее
 
 * Windows 10/11
-* Either:
-  * **Release build** (recommended): no Python needed, or
-  * **From source**: Python 3.10+ from python.org with **tcl/tk** enabled
+* Один из вариантов:
+  * **Релиз** (рекомендуется): Python не нужен
+  * **Из исходников**: Python 3.10+ с python.org с галочкой **tcl/tk**
 
-## Path A — release (one installer / portable)
+## Путь A — релиз (установщик или portable)
 
-1. Open https://github.com/PTah/edhub/releases
-2. Download `EDHUD-Setup-<ver>.exe` **or** `EDHUD-portable.zip`
-3. Run the setup, or unpack the zip and start `EDHUD.exe`
-4. Start Elite Dangerous (Borderless / Windowed — exclusive fullscreen hides overlays)
-5. Confirm the tray icon appears; open **Settings** if the journal folder was not found
+1. Откройте https://github.com/PTah/edhub/releases (актуальная ветка — **1.10.x**).
+2. Скачайте один файл последнего релиза:
+   * `EDHUD-Setup-<ver>.exe` — установщик
+   * `EDHUD-portable-<ver>.zip` — портативная версия
+   * `EDHUD-<ver>-windows.zip` — папочная сборка
+3. Запустите Setup **или** распакуйте zip и запустите `EDHUD.exe`.
+4. Запустите Elite Dangerous в режиме **Borderless** / Windowed
+   (exclusive fullscreen скрывает оверлеи).
+5. Проверьте иконку в трее; если журнал не нашёлся — укажите путь в **Настройки**.
 
-**Check:** overlay shows the current system after you are in-game in space.
+**Проверка:** после входа в игру в космосе оверлей показывает текущую систему.
 
-## Path B — from source
+English version: [install-windows.en.md](install-windows.en.md).
+
+## Путь B — из исходников (для разработчиков)
 
 ```bat
 cd edhub
 python run.py
 ```
 
-Or double-click `run.pyw` (no console window).
+Или двойной клик по `run.pyw` (без консольного окна).
 
-Optional:
+Опционально:
 
 ```bat
 python run.py run --journal-dir "%USERPROFILE%\Saved Games\Frontier Developments\Elite Dangerous"
 python run.py run --offline
+python run.py dump
 ```
 
-**Check:** same as Path A; or `python run.py dump` prints one HUD frame.
+**Проверка:** как в пути A; либо `python run.py dump` печатает один кадр HUD.
 
-## Build locally
+## Сборка у себя
 
 ```bat
 build_windows.bat
 ```
 
-Needs Inno Setup 6 for the Setup.exe. Artifacts land in `dist\`.
+Для `Setup.exe` нужен Inno Setup 6. Артефакты появляются в `dist\`.
 
-## If it does not work
+## Если не работает
 
-| Symptom | Likely cause | What to do |
+| Симптом | Вероятная причина | Что сделать |
 |---|---|---|
-| No overlay in game | Exclusive fullscreen | Graphics → Display Mode → Borderless |
-| Empty / wrong system | Journal folder wrong | Settings → journal path; see `edhud.log` |
-| No EDSM/EDDN/INARA | Network / keys / checkbox | See [data-uploads.md](data-uploads.md) |
-| INARA `no access allowed` | App not whitelisted | INARA must allow `appName` `EDHUD` |
+| Нет оверлея в игре | Exclusive fullscreen | Graphics → Display Mode → Borderless |
+| Пустая / чужая система | Неверный каталог журналов | Настройки → путь к журналу; смотрите `edhud.log` |
+| Нет EDSM/EDDN/INARA | Сеть / ключи / галочки | См. [data-uploads.md](data-uploads.md) |
+| INARA `no access allowed` | Приложение не в whitelist | INARA должна разрешить `appName` `EDHUD` |
