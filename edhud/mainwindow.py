@@ -600,9 +600,12 @@ class MainWindow:
         self.win.minsize(720, 360)
         self.win.configure(bg=COLORS["bg"])
         self.win.protocol("WM_DELETE_WINDOW", self.hide)
+        # Сразу прячем: иначе каждый тест/сборка с MainWindow всплывает поверх игры.
+        # App.show() / tray открывают окно уже осознанно.
+        self.win.withdraw()
         self._apply_saved_position()
         self.apply_opacity()
-        self._visible = True
+        self._visible = False
         self._shown_tab = "bodies"
         self._tab_address: int | None = None
         self._tab_view: str | None = None

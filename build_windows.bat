@@ -86,6 +86,7 @@ if defined ISCC (
 
 echo.
 echo ========== Готово ==========
+echo Сборка сама EDHUD не запускает (окна не всплывают).
 echo Portable:   "%CD%\dist\EDHUD-portable\EDHUD.exe"
 echo ZIP:        "%CD%\dist\EDHUD-portable.zip"
 echo Win zip:    "%CD%\dist\EDHUD-%VERSION%-windows.zip"

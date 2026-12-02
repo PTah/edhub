@@ -3537,6 +3537,21 @@ class AppearanceTests(unittest.TestCase):
         self.assertEqual(_geometry_xy("980x520+12+40"), (12, 40))
         self.assertEqual(_geometry_xy("800x600-10+20"), (-10, 20))
 
+    def test_mainwindow_starts_hidden(self):
+        """Конструктор не должен всплывать поверх игры (тесты/сборка)."""
+        import tkinter as tk
+
+        from edhud.mainwindow import MainWindow
+
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        window = MainWindow(root, cfg=Config())
+        root.update_idletasks()
+        self.assertFalse(window._visible)
+        self.assertEqual(str(window.win.wm_state()), "withdrawn")
+        self.assertFalse(bool(window.win.winfo_viewable()))
+
 
 class BodySortTests(unittest.TestCase):
     """Сортировка Bodies по клику на шапку: Имя / Цена картографии / ls."""
