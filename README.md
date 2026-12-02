@@ -60,7 +60,9 @@ session: 2 jumps · scan 120 Kcr · DSS 1.3 Mcr · bio ≈1.69 Mcr
   refresh immediately. New UI strings must be added in both languages
   (`docs/i18n.md`). Config: `%LOCALAPPDATA%\EliteDangerousHUD\config.json`.
 * **Summary** (Route / Bodies / Belts / Mining): system bodies, auto tab switch
-  on jump charge / arrival. Own discoveries highlighted.
+  on jump charge / arrival. Own discoveries highlighted. Click a **Name** /
+  **Map value** / **ls** header to sort (second click reverses, ▲/▼ in the
+  header); the choice is saved, bodies without a value stay at the bottom.
 * **Mining**: ring type/reserve/density (edtools formula), hotspot composition,
   core vs laser, sell suggestions from local price index (`Market` + EDDN
   commodity), prospecting metrics (`ProspectedAsteroid` / `MiningRefined`).

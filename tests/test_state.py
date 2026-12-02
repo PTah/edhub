@@ -3455,5 +3455,91 @@ class AppearanceTests(unittest.TestCase):
         self.assertEqual(_geometry_xy("800x600-10+20"), (-10, 20))
 
 
+class BodySortTests(unittest.TestCase):
+    """Сортировка Bodies по клику на шапку: Имя / Цена картографии / ls."""
+
+    def _window(self):
+        import tkinter as tk
+
+        from edhud.mainwindow import MainWindow
+
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        window = MainWindow(root, cfg=Config())
+        state = GameState()
+        state.system.address = 1
+        state.system.name = "Sort"
+        state.system.bodies[0] = Body(body_id=0, name="Sort", star_type="K", is_star=True)
+        state.system.bodies[1] = Body(
+            body_id=1, name="Sort 2", planet_class="Icy body", mass_em=1.0, distance_ls=500.0
+        )
+        state.system.bodies[2] = Body(
+            body_id=2, name="Sort 1", planet_class="Water world", mass_em=2.0, distance_ls=100.0
+        )
+        state.system.bodies[3] = Body(body_id=3, name="Sort 3", planet_class="Rocky body")
+        return window, state
+
+    def _names(self, window, state) -> list[str]:
+        return [state.system.bodies[bid].name for bid in window._bodies_order]
+
+    def test_sort_by_name_both_directions(self) -> None:
+        window, state = self._window()
+        window._body_sort, window._body_sort_desc = "name", 1
+        window._update_bodies(state)
+        self.assertEqual(self._names(window, state), ["Sort", "Sort 1", "Sort 2", "Sort 3"])
+        window._body_sort_desc = -1
+        window._update_bodies(state)
+        self.assertEqual(self._names(window, state), ["Sort 3", "Sort 2", "Sort 1", "Sort"])
+
+    def test_sort_by_distance_puts_bodies_without_ls_last(self) -> None:
+        window, state = self._window()
+        state.system.bodies[3].distance_ls = None  # тело без ls (нет данных)
+        window._body_sort, window._body_sort_desc = "dist", -1
+        window._update_bodies(state)
+        self.assertEqual(self._names(window, state)[:2], ["Sort 2", "Sort 1"])
+        self.assertEqual(self._names(window, state)[-1], "Sort 3")
+
+    def test_sort_by_distance_desc_keeps_unknown_last(self) -> None:
+        """Без None-защиты reverse=True поднимал бы «нет данных» наверх."""
+        window, state = self._window()
+        state.system.bodies[1].distance_ls = None
+        window._body_sort, window._body_sort_desc = "dist", -1
+        window._update_bodies(state)
+        names = self._names(window, state)
+        self.assertEqual(names[0], "Sort 1")  # 100 ls — самое дальнее из известных
+        self.assertEqual(names[-1], "Sort 2")  # нет данных — в конце
+
+    def test_sort_by_value_uses_mapped_price(self) -> None:
+        window, state = self._window()
+        window._body_sort, window._body_sort_desc = "value", -1
+        window._update_bodies(state)
+        # Water world дороже ледяного, звезда и тело без массы — в конце
+        self.assertEqual(self._names(window, state)[0], "Sort 1")
+
+    def test_default_order_keeps_star_on_top(self) -> None:
+        window, state = self._window()
+        window._body_sort = ""
+        window._update_bodies(state)
+        self.assertEqual(self._names(window, state)[0], "Sort")
+
+    def test_header_shows_sort_arrow(self) -> None:
+        from edhud.mainwindow import BODY_COLUMNS
+
+        window, state = self._window()
+        window._body_sort, window._body_sort_desc = "value", -1
+        window._refresh_column_titles()
+        texts = {key: label.cget("text") for label, (key, *_rest) in zip(window._header_labels, BODY_COLUMNS)}
+        self.assertTrue(texts["value"].endswith("▼"))
+        self.assertNotIn("▲", texts["name"])
+
+    def test_sort_setting_survives_layout_persist(self) -> None:
+        window, state = self._window()
+        window._body_sort, window._body_sort_desc = "name", -1
+        window._persist_layout(write=False)
+        self.assertEqual(window.cfg.bodies_sort, "name")
+        self.assertEqual(window.cfg.bodies_sort_desc, -1)
+
+
 if __name__ == "__main__":
     unittest.main()

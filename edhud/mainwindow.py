@@ -138,6 +138,33 @@ def _atmosphere_tip(body: Body) -> str | None:
     return "\n".join(lines)
 
 
+def _sortable_header(key: str) -> bool:
+    """Колонки Bodies, по которым имеет смысл сортировка: имя, цена, ls."""
+    return key in ("name", "value", "dist")
+
+
+def _header_text(title: str, key: str, sort: str, desc: int) -> str:
+    """Заголовок с указателем сортировки у активной колонки."""
+    if not sort or key != sort:
+        return title
+    return f"{title} {'▼' if desc < 0 else '▲'}"
+
+
+def _body_sort_key(body: Body, key: str, state: GameState) -> tuple:
+    """Ключ сортировки строки Bodies. Пустые значения всегда в конце."""
+    if key == "name":
+        name = (body.name or "").strip().lower()
+        return (not name, name, body.body_id)
+    if key == "dist":
+        dist = body.distance_ls
+        return (dist is None, float(dist or 0.0), body.body_id)
+    if key == "value":
+        breakdown = values.body_values(body, odyssey=state.odyssey)
+        amount = breakdown.mapped if breakdown is not None else None
+        return (amount is None, int(amount or 0), body.body_id)
+    return (body.body_id,)
+
+
 def _route_bodies_cell(hop, *, here: bool, system) -> str:
     """Текст колонки «Тела»: для текущей системы — FSS/сканы, иначе EDSM."""
     if here and system is not None and system.body_count:
@@ -588,6 +615,9 @@ class MainWindow:
         self._sphere_cursor = 0
         self._sphere_progress_sig: tuple | None = None
         self._load_column_widths()
+        # сортировка Bodies по клику на шапку: ключ + направление (+1 / -1)
+        self._body_sort = str(getattr(cfg, "bodies_sort", "") or "") if cfg is not None else ""
+        self._body_sort_desc = int(getattr(cfg, "bodies_sort_desc", 1) or 1) if cfg is not None else 1
         self._col_drag: tuple[str, int, int, int] | None = None  # table, index, start_x, start_w
         self._save_after: str | None = None
         self._style()
@@ -853,6 +883,8 @@ class MainWindow:
         self.cfg.bodies_columns = dict(self._body_widths)
         self.cfg.route_columns = dict(self._route_widths)
         self.cfg.sphere_columns = dict(self._sphere_widths)
+        self.cfg.bodies_sort = self._body_sort
+        self.cfg.bodies_sort_desc = self._body_sort_desc
         try:
             geom = self.win.geometry()
             self.cfg.main_geometry = geom
@@ -987,6 +1019,33 @@ class MainWindow:
         widget.bind("<B1-Motion>", on_drag, add="+")
         widget.bind("<ButtonRelease-1>", on_release, add="+")
 
+    def _bind_col_sort(self, box: tk.Misc, label: tk.Misc, key: str) -> None:
+        """Клик по шапке Bodies — сортировка по name / Map value / ls."""
+        if not _sortable_header(key):
+            return
+
+        def on_press(event) -> None:
+            # тянем ширину за правый край — это не сортировка
+            if self._col_drag is not None:
+                return
+            if event.widget.winfo_width() - event.x <= RESIZE_EDGE:
+                return
+            if self._body_sort == key:
+                self._body_sort_desc = -self._body_sort_desc
+            else:
+                # имя — от A, цена и ls — от большего
+                self._body_sort = key
+                self._body_sort_desc = 1 if key == "name" else -1
+            self._refresh_column_titles()
+            self._last_key = None
+            self._schedule_save()
+            if self._state is not None:
+                self._update_bodies(self._state)
+
+        for widget in (box, label):
+            widget.configure(cursor="hand2")
+            widget.bind("<ButtonPress-1>", on_press, add="+")
+
     def _make_box(
         self,
         parent: tk.Misc,
@@ -1056,6 +1115,8 @@ class MainWindow:
             box.grid(row=0, column=index, sticky="nsew")
             self._bind_col_resize(box, table, index)
             self._bind_col_resize(label, table, index)
+            if table == "bodies":
+                self._bind_col_sort(box, label, key)
             labels.append(label)
         setattr(self, labels_attr, labels)
         header.configure(width=sum(pixel_widths))
@@ -1623,9 +1684,12 @@ class MainWindow:
             labels = getattr(self, labels_attr, None)
             if not labels:
                 continue
-            for label, (_key, title, _w, _a) in zip(labels, columns):
+            for label, (key, title, _w, _a) in zip(labels, columns):
                 try:
-                    label.configure(text=title)
+                    if labels_attr == "_header_labels":
+                        label.configure(text=_header_text(title, key, self._body_sort, self._body_sort_desc))
+                    else:
+                        label.configure(text=title)
                 except tk.TclError:
                     pass
 
@@ -2880,16 +2944,29 @@ class MainWindow:
             getattr(body, "body_id", None): worth.expected
             for body, worth in bio.system_bio_ranking(state.system, apply_first_footfall=True)
         }
-        bodies = sorted(
-            bodies,
-            key=lambda b: (
-                0 if b.is_star or b.star_type else 1,
-                0 if (b.bio_signals or 0) > 0 or b.genuses else 1,
-                -(bio_rank.get(b.body_id) or 0),
-                b.distance_ls or 0,
-                b.body_id,
-            ),
-        )
+        if self._body_sort:
+            # явная сортировка по шапке отменяет «звёзды сверху»: пользователь
+            # сам выбрал порядок, иначе звёзды всё равно всплывали бы наверх.
+            def _key(body: Body) -> tuple:
+                return _body_sort_key(body, self._body_sort, state)
+
+            # тела без значения (нет ls, цена не считается) — всегда в конце,
+            # иначе reverse=True поднимал бы их наверх
+            filled = [body for body in bodies if not _key(body)[0]]
+            empty = [body for body in bodies if _key(body)[0]]
+            filled.sort(key=lambda body: _key(body)[1:], reverse=self._body_sort_desc < 0)
+            bodies = filled + empty
+        else:
+            bodies = sorted(
+                bodies,
+                key=lambda b: (
+                    0 if b.is_star or b.star_type else 1,
+                    0 if (b.bio_signals or 0) > 0 or b.genuses else 1,
+                    -(bio_rank.get(b.body_id) or 0),
+                    b.distance_ls or 0,
+                    b.body_id,
+                ),
+            )
         order = [b.body_id for b in bodies]
         try:
             avail = int(self._bodies_canvas.winfo_width())

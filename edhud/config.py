@@ -154,6 +154,11 @@ class Config:
     max_predictions: int = 6
     # таблица Bodies: показывать Belt Cluster (астероидные поля)
     show_belt_clusters: bool = True
+    # таблица Bodies: сортировка по клику на шапку. "" — порядок по умолчанию
+    # (звёзды, затем богатые био), иначе "name" | "value" | "dist"
+    bodies_sort: str = ""
+    # 1 — по возрастанию (A→Z, дешёвые раньше), -1 — по убыванию
+    bodies_sort_desc: int = 1
     # верхний HUD: био, которое до вас нашли другие (EDSM/Spansh/EDDN)
     show_remote_bio: bool = False
     # верхний HUD: кроме маршрута/карриера/системы показывать блок «скан + сессия»
