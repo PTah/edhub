@@ -530,6 +530,11 @@ class Body:
         return sum(1 for o in self.organisms.values() if o.samples > 0)
 
     @property
+    def terraformable(self) -> bool:
+        """TerraformState из Scan / EDSM: только явное «Terraformable»."""
+        return (self.terraform_state or "").strip().lower() == "terraformable"
+
+    @property
     def atmosphere_type(self) -> str | None:
         """Тип атмосферы в нотации критериев: "thin neon atmosphere" -> "Neon"."""
         for source in (self.atmosphere_type_hint, self.atmosphere):

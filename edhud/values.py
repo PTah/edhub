@@ -152,7 +152,7 @@ def body_values(body, mapped: bool | None = None, odyssey: bool = True) -> Value
     mass = _mass_of(body)
     if mass <= 0:
         return None
-    terraformable = (getattr(body, "terraform_state", None) or "") == "Terraformable"
+    terraformable = bool(getattr(body, "terraformable", False))
     first_discoverer = not bool(getattr(body, "was_discovered", False))
     # для тел, известных только по данным других командиров, не считаем себя первым картографом
     first_mapper = not bool(getattr(body, "was_mapped", False)) and not bool(getattr(body, "remote", False))

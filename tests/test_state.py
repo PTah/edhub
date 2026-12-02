@@ -2025,6 +2025,60 @@ class RouteNumberingTests(unittest.TestCase):
         self.assertEqual(route.total_jumps, len(names) - 1)
 
 
+class TerraformableBodiesTests(unittest.TestCase):
+    """В колонке «Тип» terraformable планеты помечаются · TF."""
+
+    def test_type_column_marks_terraformable(self) -> None:
+        import tkinter as tk
+
+        from edhud.mainwindow import MainWindow, _type_of
+
+        body = Body(
+            body_id=1,
+            name="TF 1",
+            planet_class="High metal content body",
+            terraform_state="Terraformable",
+            mass_em=0.7,
+        )
+        self.assertTrue(body.terraformable)
+        self.assertIn("TF", _type_of(body))
+        plain = Body(body_id=2, name="X", planet_class="Icy body", terraform_state="Not terraformable")
+        self.assertFalse(plain.terraformable)
+        self.assertNotIn("TF", _type_of(plain))
+
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        window = MainWindow(root, cfg=Config())
+        state = GameState()
+        state.system.address = 1
+        state.system.name = "TF"
+        state.system.bodies[1] = body
+        window._update_bodies(state)
+        values, styles, tips, _sig = window._body_row_data(body, state)
+        self.assertIn("TF", values["type"])
+        self.assertEqual(styles["type"][0], "#ffd700")
+        self.assertTrue(tips["type"])
+
+    def test_journal_scan_sets_terraformable(self) -> None:
+        state = GameState()
+        state.apply(
+            {
+                "event": "Scan",
+                "BodyID": 3,
+                "BodyName": "TF 3",
+                "PlanetClass": "Water world",
+                "MassEM": 1.1,
+                "Radius": 6e6,
+                "TerraformState": "Terraformable",
+                "WasDiscovered": True,
+                "WasMapped": False,
+            }
+        )
+        body = state.system.bodies[3]
+        self.assertTrue(body.terraformable)
+
+
 class BodyColorTests(unittest.TestCase):
     def test_signal_colors(self):
         from edhud.mainwindow import signal_colors

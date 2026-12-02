@@ -443,7 +443,10 @@ def _type_of(body: Body) -> str:
     if body.is_star or body.star_type:
         return f"{body.star_type or '?'} Star"
     if body.planet_class:
-        return body.planet_class
+        text = body.planet_class
+        if body.terraformable:
+            text += t("body.terraform_mark")
+        return text
     name = (body.name or "").lower()
     if " ring" in name or name.endswith(" ring"):
         return "Ring"
@@ -1872,6 +1875,7 @@ class MainWindow:
                 b.has_rings,
                 b.landable,
                 b.planet_class,
+                b.terraform_state,
                 bool(b.materials),
                 bool(b.genuses),
                 b.source,
@@ -2864,6 +2868,8 @@ class MainWindow:
             paint = signal_colors(key, counts.get(key))
             if key == "first" and first == "✔":
                 styles[key] = (COLORS["gold"], COLORS["row"])
+            elif key == "type" and body.terraformable:
+                styles[key] = (COLORS["gold"], COLORS["row"])
             elif key == "guess" and guess_color:
                 styles[key] = (COLORS[guess_color], COLORS["row"])
             else:
@@ -2876,6 +2882,8 @@ class MainWindow:
                 tips[key] = dss_tip
             elif key == "atmos":
                 tips[key] = _atmosphere_tip(body)
+            elif key == "type" and body.terraformable:
+                tips[key] = t("tip.terraformable")
             else:
                 tips[key] = None
         sig = (

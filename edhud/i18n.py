@@ -19,6 +19,8 @@ _STRINGS: dict[str, dict[str, str]] = {
     "ru": {
         "col.name": "Имя",
         "col.type": "Тип",
+        "body.terraform_mark": " · TF",
+        "tip.terraformable": "Терраформируемая",
         "col.atmos": "Атмосфера",
         "col.temp": "Температура",
         "col.bio": "Био",
@@ -534,6 +536,8 @@ _STRINGS: dict[str, dict[str, str]] = {
     "en": {
         "col.name": "Name",
         "col.type": "Type",
+        "body.terraform_mark": " · TF",
+        "tip.terraformable": "Terraformable",
         "col.atmos": "Atmosphere",
         "col.temp": "Temperature",
         "col.bio": "Bio",
