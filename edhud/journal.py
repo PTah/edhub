@@ -63,6 +63,7 @@ class JournalWatcher(threading.Thread):
         self._offset = 0
         self._status_mtime = 0.0
         self._navroute_mtime = 0.0
+        self._navroute_deferred = False
         self._partial = ""
         self._catchup_pending = bool(replay)
         self.error_log = error_log
@@ -207,19 +208,24 @@ class JournalWatcher(threading.Thread):
         except OSError:
             return
         stale = bool(self.state.navroute_stale)
-        if mtime == self._navroute_mtime and not stale:
+        if mtime == self._navroute_mtime and not stale and not self._navroute_deferred:
             return
         try:
             data = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, json.JSONDecodeError):
             # mtime не трогаем: при частичной записи игры повторим на следующем poll
             return
-        self._navroute_mtime = mtime
-        self.state.navroute_stale = False
         # Во время гиперпрыжка игра часто чистит/урезает NavRoute.json —
         # не трогаем hop'ы, пока корабль не проявится в новой системе.
+        # mtime запоминаем ТОЛЬКО после применения: иначе файл, прочитанный
+        # в прыжке при старте программы, больше не перечитается (игра его не
+        # переписывает) и маршрут останется пустым до повторной прокладки.
         if self.state.jumping_away:
+            self._navroute_deferred = True
             return
+        self._navroute_deferred = False
+        self._navroute_mtime = mtime
+        self.state.navroute_stale = False
         route = Route.from_navroute(data)
         if self.state.route.locked and not self.state.route.yields_to_game(route, mtime):
             # Обход шара залочен автоматически: новый маршрут, проложенный в игре
