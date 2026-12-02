@@ -1101,6 +1101,8 @@ class MainWindow:
             width = pixel_widths[index]
             header.grid_columnconfigure(index, minsize=width, weight=0, pad=0)
             box = self._make_box(header, width, head_h, COLORS["panel"], header=True)
+            if table == "bodies":
+                title = _header_text(title, key, self._body_sort, self._body_sort_desc)
             label = tk.Label(
                 box,
                 text=title,

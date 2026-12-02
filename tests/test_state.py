@@ -3533,6 +3533,22 @@ class BodySortTests(unittest.TestCase):
         self.assertTrue(texts["value"].endswith("▼"))
         self.assertNotIn("▲", texts["name"])
 
+    def test_arrow_is_visible_on_first_build(self) -> None:
+        """Сортировка из config.json должна помечаться стрелкой уже при старте."""
+        import tkinter as tk
+
+        from edhud.mainwindow import BODY_COLUMNS, MainWindow
+
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        cfg = Config()
+        cfg.bodies_sort = "dist"
+        cfg.bodies_sort_desc = -1
+        window = MainWindow(root, cfg=cfg)
+        texts = {key: label.cget("text") for label, (key, *_rest) in zip(window._header_labels, BODY_COLUMNS)}
+        self.assertTrue(texts["dist"].endswith("▼"))
+
     def test_sort_setting_survives_layout_persist(self) -> None:
         window, state = self._window()
         window._body_sort, window._body_sort_desc = "name", -1
