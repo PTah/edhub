@@ -240,6 +240,41 @@ class CarrierRouteTabTests(unittest.TestCase):
         self.assertTrue(hasattr(w.carrier_tab, "_copy_tip"))
         self.assertEqual(t("carrier.copy_tip"), "Двойной клик — копирование системы в буфер")
 
+    def test_column_widths_from_config(self) -> None:
+        import tkinter as tk
+
+        from edhud.carrierrouteui import CarrierRouteTab
+        from edhud.config import Config
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            cfg = Config(carrier_columns={"system": 260, "note": 200, "bogus": 99})
+            tab = CarrierRouteTab(
+                root,
+                colors={
+                    "bg": "#000",
+                    "panel": "#111",
+                    "text": "#eee",
+                    "muted": "#888",
+                    "fg": "#fff",
+                    "sel": "#222",
+                    "row": "#111",
+                    "warn": "#ff0",
+                    "accent": "#0ff",
+                    "ok": "#0f0",
+                },
+                ui_family="Segoe UI",
+                ui_size=10,
+                cfg=cfg,
+            )
+            self.assertEqual(tab._column_widths["system"], 260)
+            self.assertEqual(tab._column_widths["note"], 200)
+            self.assertNotIn("bogus", tab._column_widths)
+            self.assertEqual(int(tab.tree.column("system", "width")), 260)
+        finally:
+            root.destroy()
+
     def test_restore_and_complete_clears(self) -> None:
         w = self.window
         cleared: list = []

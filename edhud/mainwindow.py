@@ -846,8 +846,16 @@ class MainWindow:
             on_copy_system=self.on_copy_system,
             network_allowed=network_allowed,
             on_persist=self.on_persist_carrier_route,
+            cfg=self.cfg,
+            on_columns_changed=self._on_carrier_columns_changed,
         )
         self.carrier_tab.frame.pack(fill="both", expand=True)
+
+    def _on_carrier_columns_changed(self, widths: dict[str, int]) -> None:
+        if self.cfg is None:
+            return
+        self.cfg.carrier_columns = dict(widths)
+        self._schedule_save()
 
     def _build_mining_tab(self) -> None:
         """Вкладка «Добыча»: планетарные точки и кольца (см. edhud/miningui.py)."""

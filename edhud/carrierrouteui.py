@@ -152,6 +152,8 @@ class CarrierRouteTab:
         on_copy_system: Callable[[str], None] | None = None,
         network_allowed: Callable[[], bool] | None = None,
         on_persist: Callable[[dict | None], None] | None = None,
+        cfg=None,
+        on_columns_changed: Callable[[dict[str, int]], None] | None = None,
     ) -> None:
         self.colors = colors
         self._ui_family = ui_family
@@ -160,6 +162,18 @@ class CarrierRouteTab:
         self.on_copy_system = on_copy_system
         self.network_allowed = network_allowed
         self.on_persist = on_persist
+        self.cfg = cfg
+        self.on_columns_changed = on_columns_changed
+        self._column_widths = {key: width for key, _title, width, _anchor in COLUMNS}
+        saved = getattr(cfg, "carrier_columns", None) if cfg is not None else None
+        if isinstance(saved, dict):
+            for key, raw in saved.items():
+                if key not in self._column_widths:
+                    continue
+                try:
+                    self._column_widths[key] = max(36, int(raw))
+                except (TypeError, ValueError):
+                    continue
         self._state = None
         self._busy = False
         self._jumps: list[carrierroute.CarrierJump] = []
@@ -352,7 +366,13 @@ class CarrierRouteTab:
         self.tree = ttk.Treeview(host, columns=keys, show="headings", style="ED.Treeview")
         for key, title_key, width, anchor in COLUMNS:
             self.tree.heading(key, text=t(title_key), anchor=anchor)
-            self.tree.column(key, width=width, minwidth=36, anchor=anchor, stretch=False)
+            self.tree.column(
+                key,
+                width=self._column_widths.get(key, width),
+                minwidth=36,
+                anchor=anchor,
+                stretch=False,
+            )
         scroll = ttk.Scrollbar(host, orient="vertical", command=self.tree.yview)
         xscroll = ttk.Scrollbar(host, orient="horizontal", command=self.tree.xview)
         self.tree.configure(yscrollcommand=scroll.set, xscrollcommand=xscroll.set)
@@ -362,7 +382,27 @@ class CarrierRouteTab:
         self.tree.tag_configure("restock", foreground=colors["warn"])
         self.tree.tag_configure("dest", foreground=colors["accent"])
         self.tree.bind("<Double-Button-1>", self._on_double)
+        self.tree.bind("<ButtonRelease-1>", self._on_column_release, add="+")
         self._copy_tip = _TreeCopyTip(self.tree, colors=colors)
+
+    def _on_column_release(self, _event=None) -> None:
+        if getattr(self, "tree", None) is None:
+            return
+        changed = False
+        for key in self.tree["columns"]:
+            try:
+                width = max(36, int(self.tree.column(key, "width")))
+            except (tk.TclError, TypeError, ValueError):
+                continue
+            if self._column_widths.get(key) != width:
+                self._column_widths[key] = width
+                changed = True
+        if not changed:
+            return
+        if self.cfg is not None:
+            self.cfg.carrier_columns = dict(self._column_widths)
+        if self.on_columns_changed is not None:
+            self.on_columns_changed(dict(self._column_widths))
 
     # --------------------------------------------------------- state sync
     def set_state(self, state) -> None:
