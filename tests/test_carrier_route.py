@@ -172,6 +172,10 @@ class CarrierRouteTabTests(unittest.TestCase):
         self.assertEqual(w.carrier_tab.fuel.get(), "850")
         self.assertEqual(w.carrier_tab.used.get(), "1200")
         self.assertFalse(w.carrier_tab.spansh_var.get())
+        from edhud.i18n import t
+
+        self.assertTrue(hasattr(w.carrier_tab, "_copy_tip"))
+        self.assertEqual(t("carrier.copy_tip"), "Двойной клик — копирование системы в буфер")
 
     def test_manual_carrier_tab_survives_ticks(self) -> None:
         w = self.window

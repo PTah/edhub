@@ -20,6 +20,123 @@ COLUMNS: tuple[tuple[str, str, int, str], ...] = (
     ("note", "carrier.col_note", 140, "w"),
 )
 
+# ttk.Treeview: #1 = первая колонка (idx), #2 = система
+_SYSTEM_COLUMN = "#2"
+
+
+class _TreeCopyTip:
+    """Тултип при наведении на имя системы в таблице прыжков."""
+
+    def __init__(self, tree: ttk.Treeview, *, colors: dict, delay_ms: int = 280) -> None:
+        self.tree = tree
+        self.colors = colors
+        self.delay_ms = delay_ms
+        self._after: str | None = None
+        self._tip: tk.Toplevel | None = None
+        self._armed = False
+        tree.bind("<Motion>", self._on_motion, add="+")
+        tree.bind("<Leave>", self._hide, add="+")
+        tree.bind("<ButtonPress>", self._hide, add="+")
+        tree.bind("<MouseWheel>", self._hide, add="+")
+        tree.bind("<Destroy>", self._hide, add="+")
+
+    def _on_motion(self, event) -> None:
+        if self._over_system(event):
+            if self._tip is not None or self._armed:
+                return
+            self._armed = True
+            self._after = self.tree.after(self.delay_ms, self._show)
+            return
+        self._hide()
+
+    def _over_system(self, event) -> bool:
+        try:
+            row = self.tree.identify_row(event.y)
+            col = self.tree.identify_column(event.x)
+        except tk.TclError:
+            return False
+        if not row or col != _SYSTEM_COLUMN:
+            return False
+        values = self.tree.item(row, "values") or ()
+        if len(values) < 2:
+            return False
+        return bool(str(values[1]).strip())
+
+    def _cancel(self) -> None:
+        if self._after is not None:
+            try:
+                self.tree.after_cancel(self._after)
+            except tk.TclError:
+                pass
+            self._after = None
+        self._armed = False
+
+    def _hide(self, _event=None) -> None:
+        self._cancel()
+        tip = self._tip
+        self._tip = None
+        if tip is not None:
+            try:
+                tip.destroy()
+            except tk.TclError:
+                pass
+
+    def _show(self) -> None:
+        self._after = None
+        self._armed = False
+        if self._tip is not None:
+            return
+        try:
+            px, py = self.tree.winfo_pointerxy()
+            left = self.tree.winfo_rootx()
+            top = self.tree.winfo_rooty()
+            width = self.tree.winfo_width()
+            height = self.tree.winfo_height()
+        except tk.TclError:
+            return
+        if not (left <= px < left + width and top <= py < top + height):
+            return
+        # повторная проверка: курсор всё ещё над колонкой системы
+        try:
+            local_x = px - left
+            local_y = py - top
+            row = self.tree.identify_row(local_y)
+            col = self.tree.identify_column(local_x)
+        except tk.TclError:
+            return
+        if not row or col != _SYSTEM_COLUMN:
+            return
+        tip = tk.Toplevel(self.tree)
+        tip.wm_overrideredirect(True)
+        try:
+            tip.wm_attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        label = tk.Label(
+            tip,
+            text=t("carrier.copy_tip"),
+            justify="left",
+            background=self.colors.get("panel", "#1a1a1a"),
+            foreground=self.colors.get("text", "#e0e0e0"),
+            relief="solid",
+            borderwidth=1,
+            font=("Segoe UI", 9),
+            padx=8,
+            pady=6,
+        )
+        label.pack()
+        tip.update_idletasks()
+        tw, th = tip.winfo_width(), tip.winfo_height()
+        x, y = px + 14, py + 18
+        screen_w = self.tree.winfo_screenwidth()
+        screen_h = self.tree.winfo_screenheight()
+        if x + tw > screen_w:
+            x = max(0, px - tw - 8)
+        if y + th > screen_h:
+            y = max(0, py - th - 8)
+        tip.wm_geometry(f"+{x}+{y}")
+        self._tip = tip
+
 
 class CarrierRouteTab:
     """Форма маршрута флотоносца: procgen по умолчанию, Spansh по галочке."""
@@ -242,6 +359,7 @@ class CarrierRouteTab:
         self.tree.tag_configure("restock", foreground=colors["warn"])
         self.tree.tag_configure("dest", foreground=colors["accent"])
         self.tree.bind("<Double-Button-1>", self._on_double)
+        self._copy_tip = _TreeCopyTip(self.tree, colors=colors)
 
     # --------------------------------------------------------- state sync
     def set_state(self, state) -> None:
@@ -324,6 +442,7 @@ class CarrierRouteTab:
             )
         self.tree.tag_configure("restock", foreground=colors["warn"])
         self.tree.tag_configure("dest", foreground=colors["accent"])
+        self._copy_tip.colors = colors
 
     def refresh_texts(self) -> None:
         self.source_lbl.configure(text=t("carrier.source"))

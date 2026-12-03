@@ -2,15 +2,13 @@
 import subprocess
 import sys
 
-VERSION = "1.11.1"
+VERSION = "1.11.2"
 
-NOTES = """**1.11.1: локальный Carrier route (procgen)**
+NOTES = """**1.11.2: тултип копирования в Carrier route**
 
-- Маршрут флотоносца считается локально (прыжок ≤500 ly, тритий как в игре).
-- Spansh — опция «Через Spansh» / запасной движок; без сети локальный расчёт работает.
-- Пример: Kyloalz ML-B c2-64 → BH-U b49-7 (~994 ly) строится без Spansh.
+- Наведение на имя системы в таблице прыжков показывает подсказку про двойной клик → буфер (RU/EN).
 
-Version 1.11.1."""
+Version 1.11.2."""
 
 ASSETS = [
     rf"dist\EDHUD-portable-{VERSION}.zip",
