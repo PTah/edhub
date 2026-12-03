@@ -323,6 +323,138 @@ class AlertEngineTests(unittest.TestCase):
         )
         self.assertEqual(self.engine.handle_status(self.state), [])
 
+    def test_poi_megaship_and_codex(self) -> None:
+        self.engine.arm()
+        self.engine.voice_poi_signals = True
+        mega = {
+            "event": "FSSSignalDiscovered",
+            "SignalType": "Megaship",
+            "SignalName": "Generation Ship Thetis",
+            "SystemAddress": 12345,
+        }
+        alerts = self.engine.handle(mega, self.state)
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0].kind, "poi")
+        self.assertIn("Мегашип", alerts[0].text)
+        self.assertEqual(self.engine.handle(mega, self.state), [])
+
+        codex = {
+            "event": "FSSSignalDiscovered",
+            "SignalType": "Codex",
+            "SignalName_Localised": "Lagrange Cloud",
+            "SystemAddress": 12345,
+        }
+        alerts = self.engine.handle(codex, self.state)
+        self.assertEqual(len(alerts), 1)
+        self.assertIn("Кодексный", alerts[0].text)
+
+    def test_poi_flag_off(self) -> None:
+        self.engine.arm()
+        self.engine.voice_poi_signals = False
+        event = {
+            "event": "FSSSignalDiscovered",
+            "SignalType": "Megaship",
+            "SignalName": "Some Megaship",
+            "SystemAddress": 12345,
+        }
+        self.assertEqual(self.engine.handle(event, self.state), [])
+
+    def test_tourist_default_off(self) -> None:
+        self.engine.arm()
+        self.assertFalse(self.engine.voice_tourist_beacon)
+        event = {
+            "event": "FSSSignalDiscovered",
+            "SignalType": "TouristBeacon",
+            "SignalName": "The Elite",
+            "SystemAddress": 12345,
+        }
+        self.assertEqual(self.engine.handle(event, self.state), [])
+        self.engine.voice_tourist_beacon = True
+        # seen уже записан при выключенной галке
+        self.assertEqual(self.engine.handle(event, self.state), [])
+        other = dict(event)
+        other["SignalName"] = "Another Beacon"
+        alerts = self.engine.handle(other, self.state)
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0].kind, "tourist")
+
+    def test_thargoid_uss(self) -> None:
+        self.engine.arm()
+        event = {
+            "event": "FSSSignalDiscovered",
+            "SignalType": "USS",
+            "USSType": "$USS_Type_NonHuman;",
+            "SignalName": "Non-Human Signal Source",
+            "SystemAddress": 12345,
+        }
+        alerts = self.engine.handle(event, self.state)
+        self.assertEqual(len(alerts), 1)
+        self.assertIn("Нечеловеческий", alerts[0].text)
+
+    def test_nsp_codex_entry(self) -> None:
+        self.engine.arm()
+        event = {
+            "event": "CodexEntry",
+            "Name": "$Codex_OrganicStructure_MetallicCrystal;",
+            "Name_Localised": "Prasinum Metallic Crystals",
+            "Category_Localised": "Biological and Geological",
+            "SubCategory_Localised": "Organic structures",
+            "SystemAddress": 12345,
+        }
+        alerts = self.engine.handle(event, self.state)
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0].kind, "poi")
+        self.assertIn("Metallic Crystals", alerts[0].text)
+
+    def test_rare_star_neutron(self) -> None:
+        self.engine.arm()
+        event = {
+            "event": "Scan",
+            "BodyID": 0,
+            "BodyName": "Test System",
+            "StarType": "N",
+            "WasDiscovered": True,
+            "SystemAddress": 12345,
+            "StarSystem": "Test System",
+        }
+        self.state.apply(event)
+        alerts = self.engine.handle(event, self.state)
+        rare = [a for a in alerts if a.kind == "rare_star"]
+        self.assertEqual(len(rare), 1)
+        self.assertEqual(rare[0].text, "Нейтронная звезда")
+        self.assertEqual(
+            [a for a in self.engine.handle(event, self.state) if a.kind == "rare_star"],
+            [],
+        )
+
+    def test_rare_star_flag_off(self) -> None:
+        self.engine.arm()
+        self.engine.voice_rare_stars = False
+        event = {
+            "event": "Scan",
+            "BodyID": 1,
+            "BodyName": "Test System A",
+            "StarType": "BH",
+            "WasDiscovered": True,
+            "SystemAddress": 12345,
+        }
+        self.state.apply(event)
+        self.assertEqual(
+            [a for a in self.engine.handle(event, self.state) if a.kind == "rare_star"],
+            [],
+        )
+
+    def test_fleet_carrier_silent(self) -> None:
+        self.engine.arm()
+        event = {
+            "event": "FSSSignalDiscovered",
+            "SignalType": "FleetCarrier",
+            "SignalName": "Some Carrier ABC-123",
+            "IsStation": True,
+            "SystemAddress": 12345,
+        }
+        self.assertEqual(self.engine.handle(event, self.state), [])
+
 
 if __name__ == "__main__":
     unittest.main()

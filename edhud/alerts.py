@@ -1,5 +1,5 @@
 # Edited by nc.ai 1.2.11 on Papasha 2026-11-14 14:35:25
-"""Детектор голосовых событий: био-сигнал, первое открытие, зона DSS."""
+"""Детектор голосовых событий: био, открытия, FSS-сигналы, редкие звёзды."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -9,12 +9,87 @@ from . import values
 from .i18n import t
 from .model import GameState, format_dss_range
 
+# Scan.StarType → ключ фразы voice.rare_*
+_RARE_STAR_KEYS = {
+    "N": "voice.rare_neutron",
+    "NS": "voice.rare_neutron",
+    "BH": "voice.rare_bh",
+    "H": "voice.rare_bh",
+    "SupermassiveBlackHole": "voice.rare_bh",
+}
+
+_NSP_HINTS = (
+    "crystal",
+    "mollusc",
+    "peduncle",
+    "void heart",
+    "voidheart",
+    "lagrange",
+    "anomal",
+    "stellar phenomena",
+    "organic structures",
+    "notable stellar",
+)
+
 
 @dataclass
 class Alert:
-    kind: str  # bio | first_discovery | dss_range | expensive_planet
+    kind: str  # bio | first_discovery | dss_range | expensive_planet | poi | rare_star | tourist
     text: str
     overlay: str | None = None
+
+
+def rare_star_voice_key(star_type: str | None) -> str | None:
+    """Ключ i18n для редкой звезды или None."""
+    code = (star_type or "").strip()
+    if not code:
+        return None
+    if code in _RARE_STAR_KEYS:
+        return _RARE_STAR_KEYS[code]
+    if code[0] == "W":
+        return "voice.rare_wr"
+    # белые карлики: D, DA, DB, DC, … (короткие коды)
+    if code[0] == "D" and len(code) <= 4 and code.isalpha():
+        return "voice.rare_wd"
+    return None
+
+
+def classify_fss_signal(event: dict) -> tuple[str, str] | None:
+    """Вернуть (bucket, subtype) для FSSSignalDiscovered или None.
+
+    bucket: poi | tourist
+    subtype: codex | megaship | thargoid | guardian | notable
+    """
+    signal_type = str(event.get("SignalType") or "")
+    uss = str(event.get("USSType") or "")
+    name = str(event.get("SignalName_Localised") or event.get("SignalName") or "")
+    blob = f"{signal_type} {uss} {name}".lower()
+
+    if signal_type == "TouristBeacon":
+        return "tourist", "tourist"
+    if signal_type in ("Megaship", "StationMegaShip") or "generation ship" in blob:
+        return "poi", "megaship"
+    if signal_type == "Codex":
+        return "poi", "codex"
+    if "thargoid" in blob or "nonhuman" in blob or "non-human" in blob or "nhss" in blob:
+        return "poi", "thargoid"
+    if "guardian" in blob:
+        return "poi", "guardian"
+    if signal_type == "USS" and ("thargoid" in uss.lower() or "nonhuman" in uss.lower()):
+        return "poi", "thargoid"
+    return None
+
+
+def is_nsp_codex_entry(event: dict) -> bool:
+    """CodexEntry про NSP / кристаллы / моллюсков (не обычная планетарная биология)."""
+    name = str(event.get("Name") or "")
+    loc = str(event.get("Name_Localised") or "")
+    sub = str(event.get("SubCategory_Localised") or event.get("SubCategory") or "")
+    cat = str(event.get("Category_Localised") or event.get("Category") or "")
+    blob = f"{name} {loc} {sub} {cat}".lower()
+    if any(hint in blob for hint in _NSP_HINTS):
+        return True
+    return False
 
 
 @dataclass
@@ -29,10 +104,16 @@ class AlertEngine:
     voice_expensive_planets: bool = True
     expensive_planet_credits: int = 2_500_000
     voice_expensive_planet_value: bool = False
+    voice_poi_signals: bool = True
+    voice_rare_stars: bool = True
+    voice_tourist_beacon: bool = False
     _bio_seen: set[tuple[int, int]] = field(default_factory=set)
     _system_seen: set[int] = field(default_factory=set)
     _dss_ready_seen: set[tuple[int, int]] = field(default_factory=set)
     _expensive_seen: set[tuple[int, int]] = field(default_factory=set)
+    _poi_seen: set[tuple] = field(default_factory=set)
+    _rare_star_seen: set[tuple[int, int]] = field(default_factory=set)
+    _tourist_seen: set[tuple] = field(default_factory=set)
     on_alert: Callable[[Alert], None] | None = None
 
     def configure(self, cfg) -> None:
@@ -45,6 +126,9 @@ class AlertEngine:
         self.voice_expensive_planet_value = bool(
             getattr(cfg, "voice_expensive_planet_value", False)
         )
+        self.voice_poi_signals = bool(getattr(cfg, "voice_poi_signals", True))
+        self.voice_rare_stars = bool(getattr(cfg, "voice_rare_stars", True))
+        self.voice_tourist_beacon = bool(getattr(cfg, "voice_tourist_beacon", False))
         try:
             self.expensive_planet_credits = max(
                 0, int(getattr(cfg, "expensive_planet_credits", 2_500_000) or 0)
@@ -73,6 +157,17 @@ class AlertEngine:
             if alert:
                 fired.append(alert)
             alert = self._check_expensive_planet(event, state)
+            if alert:
+                fired.append(alert)
+            alert = self._check_rare_star(event, state)
+            if alert:
+                fired.append(alert)
+        elif name == "FSSSignalDiscovered":
+            alert = self._check_fss_signal(event, state)
+            if alert:
+                fired.append(alert)
+        elif name == "CodexEntry":
+            alert = self._check_nsp_codex(event, state)
             if alert:
                 fired.append(alert)
         for alert in fired:
@@ -197,4 +292,86 @@ class AlertEngine:
             kind="expensive_planet",
             text=text,
             overlay=t("voice.expensive_overlay", short=short, amount=amount),
+        )
+
+    def _signal_label(self, event: dict) -> str:
+        raw = (
+            event.get("SignalName_Localised")
+            or event.get("Name_Localised")
+            or event.get("SignalName")
+            or event.get("Name")
+            or ""
+        )
+        text = str(raw).strip()
+        if text.startswith("$") and text.endswith(";"):
+            text = text.strip("$;").replace("_", " ")
+        return text or t("voice.system")
+
+    def _check_fss_signal(self, event: dict, state: GameState) -> Alert | None:
+        classified = classify_fss_signal(event)
+        if classified is None:
+            return None
+        bucket, subtype = classified
+        address = state.system.address or event.get("SystemAddress") or 0
+        label = self._signal_label(event)
+        key = (int(address), bucket, subtype, label.lower())
+        seen = self._tourist_seen if bucket == "tourist" else self._poi_seen
+        if key in seen:
+            return None
+        seen.add(key)
+        if bucket == "tourist":
+            if not (self.armed and self.voice_enabled and self.voice_tourist_beacon):
+                return None
+            text = t("voice.tourist", name=label)
+            return Alert(kind="tourist", text=text, overlay=text)
+        if not (self.armed and self.voice_enabled and self.voice_poi_signals):
+            return None
+        if subtype == "codex":
+            text = t("voice.poi_codex", name=label)
+        elif subtype == "megaship":
+            text = t("voice.poi_megaship", name=label)
+        elif subtype == "thargoid":
+            text = t("voice.poi_thargoid")
+        elif subtype == "guardian":
+            text = t("voice.poi_guardian", name=label)
+        else:
+            text = t("voice.poi_notable", name=label)
+        return Alert(kind="poi", text=text, overlay=text)
+
+    def _check_nsp_codex(self, event: dict, state: GameState) -> Alert | None:
+        if not is_nsp_codex_entry(event):
+            return None
+        address = state.system.address or event.get("SystemAddress") or 0
+        label = self._signal_label(event)
+        key = (int(address), "poi", "codex", label.lower())
+        if key in self._poi_seen:
+            return None
+        self._poi_seen.add(key)
+        if not (self.armed and self.voice_enabled and self.voice_poi_signals):
+            return None
+        text = t("voice.poi_codex", name=label)
+        return Alert(kind="poi", text=text, overlay=text)
+
+    def _check_rare_star(self, event: dict, state: GameState) -> Alert | None:
+        star_type = event.get("StarType")
+        voice_key = rare_star_voice_key(str(star_type) if star_type else None)
+        if voice_key is None:
+            return None
+        body_id = event.get("BodyID")
+        address = state.system.address or event.get("SystemAddress")
+        if body_id is None or address is None:
+            return None
+        key = (int(address), int(body_id))
+        if key in self._rare_star_seen:
+            return None
+        self._rare_star_seen.add(key)
+        if not (self.armed and self.voice_enabled and self.voice_rare_stars):
+            return None
+        kind = t(voice_key)
+        name = event.get("BodyName") or state.system.name or t("voice.system")
+        text = kind
+        return Alert(
+            kind="rare_star",
+            text=text,
+            overlay=t("voice.rare_star_overlay", kind=kind, name=name),
         )

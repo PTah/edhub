@@ -444,6 +444,15 @@ class SettingsDialog:
         self.voice_expensive_planet_value = BooleanVar(
             value=bool(getattr(self.cfg, "voice_expensive_planet_value", False))
         )
+        self.voice_poi_signals = BooleanVar(
+            value=bool(getattr(self.cfg, "voice_poi_signals", True))
+        )
+        self.voice_rare_stars = BooleanVar(
+            value=bool(getattr(self.cfg, "voice_rare_stars", True))
+        )
+        self.voice_tourist_beacon = BooleanVar(
+            value=bool(getattr(self.cfg, "voice_tourist_beacon", False))
+        )
         self.show_belt_clusters = BooleanVar(value=bool(getattr(self.cfg, "show_belt_clusters", True)))
         self.show_remote_bio = BooleanVar(value=bool(getattr(self.cfg, "show_remote_bio", False)))
         self.hud_show_stats = BooleanVar(value=bool(getattr(self.cfg, "hud_show_stats", True)))
@@ -634,6 +643,18 @@ class SettingsDialog:
             text=t("set.rich_hint"),
             foreground="#666",
         ).grid(row=row, column=0, columnspan=2, sticky="w", padx=10)
+        row += 1
+        ttk.Checkbutton(
+            frm, text=t("set.voice_poi"), variable=self.voice_poi_signals
+        ).grid(row=row, column=0, sticky="w", **pad)
+        row += 1
+        ttk.Checkbutton(
+            frm, text=t("set.voice_rare_stars"), variable=self.voice_rare_stars
+        ).grid(row=row, column=0, sticky="w", **pad)
+        row += 1
+        ttk.Checkbutton(
+            frm, text=t("set.voice_tourist"), variable=self.voice_tourist_beacon
+        ).grid(row=row, column=0, sticky="w", **pad)
         row += 1
         vrow = ttk.Frame(frm)
         vrow.grid(row=row, column=0, sticky="w", **pad)
@@ -1177,6 +1198,9 @@ class SettingsDialog:
         self.cfg.voice_first_discovery = bool(self.voice_first_discovery.get())
         self.cfg.voice_expensive_planets = bool(self.voice_expensive_planets.get())
         self.cfg.voice_expensive_planet_value = bool(self.voice_expensive_planet_value.get())
+        self.cfg.voice_poi_signals = bool(self.voice_poi_signals.get())
+        self.cfg.voice_rare_stars = bool(self.voice_rare_stars.get())
+        self.cfg.voice_tourist_beacon = bool(self.voice_tourist_beacon.get())
         try:
             raw = self.expensive_planet_credits.get().replace(" ", "").replace(",", "")
             self.cfg.expensive_planet_credits = max(0, int(raw))
