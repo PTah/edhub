@@ -2524,8 +2524,8 @@ class BioBoardTests(unittest.TestCase):
         self.assertNotIn("Test 4", text)
         self.assertNotIn("×2", text)
 
-    def test_ship_flight_over_surface_focuses_planet(self):
-        """Корабль над поверхностью (BodyID+lat, без посадки) — био этой планеты."""
+    def test_ship_flight_over_surface_without_lock_shows_system_bio(self):
+        """Над поверхностью без лока — сводка всех био, не залипание на одной планете."""
         from edhud.model import FLAG_HAS_LAT_LONG
 
         state = GameState()
@@ -2546,11 +2546,12 @@ class BioBoardTests(unittest.TestCase):
         board = hudmodel.build_bio_board(state)
         self.assertIsNotNone(board)
         assert board is not None
-        self.assertTrue(board.title.startswith("1 · био ×4"), board.title)
-        self.assertNotIn("Test 2", "\n".join(board.plain()))
+        self.assertEqual(board.title, "биосигналы ×6")
+        headers = [line for line in board.lines if "×" in line.text and "итого" not in line.text]
+        self.assertEqual(len(headers), 2)
 
-    def test_target_lock_focuses_one_body_clear_keeps_near_planet(self):
-        """Цель на био-планете → одна карточка; сняли цель, но ещё рядом → та же планета."""
+    def test_target_lock_focuses_one_body_clear_restores_system_bio(self):
+        """Цель на био-планете → одна карточка; сняли лок → снова все био системы."""
         from edhud.model import FLAG_HAS_LAT_LONG
 
         state = GameState()
@@ -2573,7 +2574,7 @@ class BioBoardTests(unittest.TestCase):
         self.assertTrue(board.title.startswith("1 · био ×4"), board.title)
         self.assertNotIn("Test 2", "\n".join(board.plain()))
 
-        # сняли цель — Destination пропал, но BodyID/lat = ещё над планетой
+        # сняли цель — Destination пропал; даже с BodyID/lat — сводка системы
         state.apply_status(
             {
                 "Flags": FLAG_HAS_LAT_LONG,
@@ -2586,8 +2587,9 @@ class BioBoardTests(unittest.TestCase):
         board = hudmodel.build_bio_board(state)
         self.assertIsNotNone(board)
         assert board is not None
-        self.assertTrue(board.title.startswith("1 · био ×4"), board.title)
-        self.assertNotIn("Test 2", "\n".join(board.plain()))
+        self.assertEqual(board.title, "биосигналы ×6")
+        headers = [line for line in board.lines if "×" in line.text and "итого" not in line.text]
+        self.assertEqual(len(headers), 2)
 
     def test_clear_target_in_space_restores_system_bio(self):
         """Сняли лок в космосе (без BodyID/lat) → сводка всех био системы."""

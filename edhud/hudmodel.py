@@ -829,11 +829,12 @@ def _focus_bio_body(state: GameState) -> Body | None:
 
     Одна планета если:
     • на поверхности (посадка / SRV / пешком / глид), или
-    • летим / взлетели, но ещё рядом (BodyID + lat/атмосфера / ApproachBody), или
     • залочена био-планета (Destination.Body ≠ 0), или
+    • после взлёта ещё рядом с телом (BodyID+lat), или
     • открыт FSS (GuiFocus 9) и выбрана карточка тела.
 
-    Лок звезды (Body 0) / LeaveBody / SC → все био системы.
+    Сняли лок / лок звезды (Body 0) / LeaveBody в космосе → все био системы.
+    BodyID+lat без лока и без «после взлёта» карточку одной планеты не держат.
     """
     status = state.status
     force_system = getattr(state, "bio_force_system", False)
@@ -851,12 +852,11 @@ def _focus_bio_body(state: GameState) -> Body | None:
     if status.destination_body == 0:
         return None
 
-    # полёт над поверхностью / после взлёта, пока Status держит тело
-    if here is not None:
-        return here if _has_bio(here) else None
-
-    # после LeaveBody / SC — сводка, пока не будет нового лока / подхода
+    # после взлёта / LeaveBody: рядом с телом — ещё карточка; иначе сводка
+    # (залипший Destination той же планеты здесь игнорируется)
     if force_system:
+        if here is not None:
+            return here if _has_bio(here) else None
         if status.gui_focus == 9:
             last = own.get(state.last_fss_body_id or -1)
             if last is not None:
@@ -1155,8 +1155,8 @@ def build_bio_board(state: GameState) -> BioBoard | None:
     if state.bio_panel_suppressed():
         return None
     focus = _focus_bio_body(state)
-    # на поверхности без био — сводку системы не показываем (взлёт / лок звезды — исключение)
-    if focus is None and _player_body(state) is not None:
+    # на поверхности без био — сводку системы не показываем (лок звезды / force — исключение)
+    if focus is None and _hard_on_body(state):
         force = getattr(state, "bio_force_system", False)
         star_lock = state.status.destination_body == 0
         if not force and not star_lock:
