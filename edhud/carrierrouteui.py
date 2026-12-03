@@ -151,6 +151,7 @@ class CarrierRouteTab:
         on_load_route: Callable[[Route], int] | None = None,
         on_copy_system: Callable[[str], None] | None = None,
         network_allowed: Callable[[], bool] | None = None,
+        on_persist: Callable[[dict | None], None] | None = None,
     ) -> None:
         self.colors = colors
         self._ui_family = ui_family
@@ -158,12 +159,14 @@ class CarrierRouteTab:
         self.on_load_route = on_load_route
         self.on_copy_system = on_copy_system
         self.network_allowed = network_allowed
+        self.on_persist = on_persist
         self._state = None
         self._busy = False
         self._jumps: list[carrierroute.CarrierJump] = []
         self._dest_touched = False
         self._fuel_touched = False
         self._used_touched = False
+        self._completed = False
 
         self.frame = ttk.Frame(parent, style="ED.TFrame", padding=8)
         self._build()
@@ -364,10 +367,111 @@ class CarrierRouteTab:
     # --------------------------------------------------------- state sync
     def set_state(self, state) -> None:
         self._state = state
+        self._check_completed()
         self._fill_defaults(force=False)
 
     def on_show(self) -> None:
         self._fill_defaults(force=False)
+
+    def snapshot(self) -> dict | None:
+        """Сериализация активного маршрута для диска (или None)."""
+        if len(self._jumps) < 2:
+            return None
+        result = carrierroute.CarrierRouteResult(jumps=list(self._jumps), raw={})
+        payload = result.to_persist()
+        payload.update(
+            {
+                "source": (self.source.get() or "").strip() or self._jumps[0].name,
+                "destinations": (self.dest.get() or "").strip() or self._jumps[-1].name,
+                "capacity_used": (self.used.get() or "").strip(),
+                "fuel_loaded": (self.fuel.get() or "").strip(),
+                "tritium_stored": (self.cargo_tritium.get() or "").strip(),
+                "calculate_starting_fuel": bool(self.calc_fuel_var.get()),
+                "use_spansh": bool(self.spansh_var.get()),
+            }
+        )
+        return payload
+
+    def restore(self, data: dict | None) -> bool:
+        """Восстановить маршрут после рестарта. True — таблица заполнена."""
+        parsed = carrierroute.CarrierRouteResult.from_persist(data if isinstance(data, dict) else None)
+        if parsed is None:
+            return False
+        self._completed = False
+        self._jumps = list(parsed.jumps)
+        self._fill_tree(self._jumps)
+        source = str((data or {}).get("source") or self._jumps[0].name).strip()
+        dest = str((data or {}).get("destinations") or self._jumps[-1].name).strip()
+        self.source.delete(0, "end")
+        self.source.insert(0, source)
+        self.dest.delete(0, "end")
+        self.dest.insert(0, dest)
+        self._dest_touched = True
+        for entry, key in (
+            (self.used, "capacity_used"),
+            (self.fuel, "fuel_loaded"),
+            (self.cargo_tritium, "tritium_stored"),
+        ):
+            raw = (data or {}).get(key)
+            if raw is None or str(raw).strip() == "":
+                continue
+            entry.delete(0, "end")
+            entry.insert(0, str(raw).strip())
+            if entry is self.used:
+                self._used_touched = True
+            if entry is self.fuel:
+                self._fuel_touched = True
+        if "calculate_starting_fuel" in (data or {}):
+            self.calc_fuel_var.set(bool((data or {}).get("calculate_starting_fuel")))
+        if "use_spansh" in (data or {}):
+            self.spansh_var.set(bool((data or {}).get("use_spansh")))
+        hops = len(self._jumps)
+        jumps = max(0, hops - 1)
+        fuel_total = parsed.total_fuel
+        restock = parsed.restock_stops
+        self.status.configure(
+            text=t(
+                "carrier.restored",
+                hops=hops,
+                jumps=jumps,
+                fuel=f"{fuel_total:,.0f}".replace(",", " "),
+                restock=restock,
+            ),
+            fg=self.colors["ok"],
+        )
+        can_load = hops >= 2 and self.on_load_route is not None
+        self.load_btn.configure(state="normal" if can_load else "disabled")
+        return True
+
+    def _persist_now(self) -> None:
+        if self.on_persist is None:
+            return
+        self.on_persist(self.snapshot())
+
+    def _clear_route(self, *, completed: bool) -> None:
+        self._jumps = []
+        self._fill_tree([])
+        self.load_btn.configure(state="disabled")
+        if completed:
+            self._completed = True
+            self.status.configure(text=t("carrier.completed"), fg=self.colors["ok"])
+        if self.on_persist is not None:
+            self.on_persist(None)
+
+    def _check_completed(self) -> None:
+        if self._completed or self._busy or len(self._jumps) < 2:
+            return
+        state = self._state
+        if state is None:
+            return
+        carrier = state.carrier
+        if not carrierroute.carrier_reached_destination(
+            self._jumps,
+            system=getattr(carrier, "system", None),
+            address=getattr(carrier, "address", None),
+        ):
+            return
+        self._clear_route(completed=True)
 
     def _mark_dest(self, _event=None) -> None:
         self._dest_touched = True
@@ -579,14 +683,15 @@ class CarrierRouteTab:
                 self._busy = False
                 self.calc_btn.configure(state="normal")
                 if result is None or not result.jumps:
-                    self._jumps = []
-                    self._fill_tree([])
                     self.status.configure(
                         text=t("carrier.error", error=error or t("carrier.empty")),
                         fg=self.colors["warn"],
                     )
-                    self.load_btn.configure(state="disabled")
+                    # прежний успешный маршрут не трогаем — он должен переживать рестарт
+                    can_load = len(self._jumps) >= 2 and self.on_load_route is not None
+                    self.load_btn.configure(state="normal" if can_load else "disabled")
                     return
+                self._completed = False
                 self._jumps = list(result.jumps)
                 self._fill_tree(self._jumps)
                 hops = len(self._jumps)
@@ -605,6 +710,7 @@ class CarrierRouteTab:
                 )
                 can_load = hops >= 2 and self.on_load_route is not None
                 self.load_btn.configure(state="normal" if can_load else "disabled")
+                self._persist_now()
 
             self.frame.after(0, apply)
 

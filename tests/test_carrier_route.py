@@ -109,6 +109,69 @@ class CarrierRouteParseTests(unittest.TestCase):
         self.assertIn("1000", str(raised.exception))
 
 
+class CarrierRoutePersistTests(unittest.TestCase):
+    def test_jump_roundtrip_and_reached(self) -> None:
+        jump = carrierroute.CarrierJump(
+            name="Alpha",
+            distance=10.0,
+            fuel_used=5.0,
+            fuel_in_tank=900.0,
+            address=11,
+            star_pos=(1.0, 2.0, 3.0),
+            is_destination=False,
+        )
+        raw = jump.to_dict()
+        back = carrierroute.CarrierJump.from_raw(raw)
+        assert back is not None
+        self.assertEqual(back.name, "Alpha")
+        self.assertEqual(back.address, 11)
+        self.assertEqual(back.star_pos, (1.0, 2.0, 3.0))
+
+        result = carrierroute.CarrierRouteResult(
+            jumps=[
+                carrierroute.CarrierJump(name="Start", address=1),
+                carrierroute.CarrierJump(name="End", address=2, is_destination=True),
+            ],
+            raw={"engine": "local"},
+        )
+        payload = result.to_persist()
+        restored = carrierroute.CarrierRouteResult.from_persist(payload)
+        assert restored is not None
+        self.assertEqual([j.name for j in restored.jumps], ["Start", "End"])
+        self.assertFalse(
+            carrierroute.carrier_reached_destination(restored.jumps, system="Start", address=1)
+        )
+        self.assertTrue(
+            carrierroute.carrier_reached_destination(restored.jumps, system="End", address=2)
+        )
+        self.assertTrue(
+            carrierroute.carrier_reached_destination(restored.jumps, system="end", address=None)
+        )
+
+    def test_store_file_roundtrip(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "carrier_route.json"
+            with mock.patch.object(carrierroute, "carrier_route_path", return_value=path):
+                payload = {
+                    "version": 1,
+                    "source": "A",
+                    "destinations": "B",
+                    "jumps": [
+                        {"name": "A", "distance": 0, "id64": 1},
+                        {"name": "B", "distance": 100, "id64": 2, "is_desired_destination": 1},
+                    ],
+                }
+                self.assertTrue(carrierroute.save_carrier_route_persist(payload))
+                loaded = carrierroute.load_carrier_route_persist()
+                self.assertEqual(loaded["source"], "A")
+                carrierroute.clear_carrier_route_persist()
+                self.assertFalse(path.exists())
+
+
 class CarrierLocalPlotTests(unittest.TestCase):
     def test_kyloalz_local_route(self) -> None:
         result = carrierroute.plot_carrier_route(
@@ -176,6 +239,37 @@ class CarrierRouteTabTests(unittest.TestCase):
 
         self.assertTrue(hasattr(w.carrier_tab, "_copy_tip"))
         self.assertEqual(t("carrier.copy_tip"), "Двойной клик — копирование системы в буфер")
+
+    def test_restore_and_complete_clears(self) -> None:
+        w = self.window
+        cleared: list = []
+        w.carrier_tab.on_persist = cleared.append
+        ok = w.carrier_tab.restore(
+            {
+                "source": "Carrier Home",
+                "destinations": "Far Away",
+                "jumps": [
+                    {"name": "Carrier Home", "distance": 0, "id64": 1},
+                    {
+                        "name": "Far Away",
+                        "distance": 400,
+                        "id64": 2,
+                        "is_desired_destination": 1,
+                        "fuel_used": 50,
+                    },
+                ],
+            }
+        )
+        self.assertTrue(ok)
+        self.assertEqual(len(w.carrier_tab._jumps), 2)
+        self.assertEqual(w.carrier_tab.source.get(), "Carrier Home")
+        self.assertEqual(w.carrier_tab.dest.get(), "Far Away")
+
+        self.state.carrier.system = "Far Away"
+        self.state.carrier.address = 2
+        w.carrier_tab.set_state(self.state)
+        self.assertEqual(w.carrier_tab._jumps, [])
+        self.assertEqual(cleared[-1], None)
 
     def test_manual_carrier_tab_survives_ticks(self) -> None:
         w = self.window

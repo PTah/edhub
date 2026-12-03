@@ -586,11 +586,13 @@ class MainWindow:
         price_index=None,
         on_load_sphere_route: Callable[[list], int] | None = None,
         on_load_carrier_route: Callable[[object], int] | None = None,
+        on_persist_carrier_route: Callable[[dict | None], None] | None = None,
         extensions: list | None = None,
         system_store=None,
     ) -> None:
         self.on_load_sphere_route = on_load_sphere_route
         self.on_load_carrier_route = on_load_carrier_route
+        self.on_persist_carrier_route = on_persist_carrier_route
         self.extensions = list(extensions or [])
         self._ext_frames: dict[str, object] = {}
         self.on_close = on_close
@@ -843,6 +845,7 @@ class MainWindow:
             on_load_route=self.on_load_carrier_route,
             on_copy_system=self.on_copy_system,
             network_allowed=network_allowed,
+            on_persist=self.on_persist_carrier_route,
         )
         self.carrier_tab.frame.pack(fill="both", expand=True)
 

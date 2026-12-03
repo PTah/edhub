@@ -748,9 +748,11 @@ class App:
             on_plot_to_carrier=self.plot_route_to_carrier,
             on_load_sphere_route=self.load_sphere_route,
             on_load_carrier_route=self.load_carrier_route,
+            on_persist_carrier_route=self.persist_carrier_route,
         )
         self.mainwindow.apply_look(self.cfg)
         self.mainwindow.show()
+        self.restore_carrier_route()
         self._start_tray()
 
     def _start_tray(self) -> None:
@@ -884,6 +886,41 @@ class App:
             except Exception:
                 pass
         return len(route.hops)
+
+    def persist_carrier_route(self, payload: dict | None) -> None:
+        """Диск: активный маршрут вкладки Carrier route (или очистка после финиша)."""
+        from . import carrierroute
+
+        if payload is None:
+            carrierroute.clear_carrier_route_persist()
+            return
+        carrierroute.save_carrier_route_persist(payload)
+
+    def restore_carrier_route(self) -> None:
+        """После старта вернуть незавершённый маршрут носителя в таблицу."""
+        from . import carrierroute
+
+        if self.mainwindow is None:
+            return
+        tab = getattr(self.mainwindow, "carrier_tab", None)
+        if tab is None:
+            return
+        data = carrierroute.load_carrier_route_persist()
+        if not data:
+            return
+        parsed = carrierroute.CarrierRouteResult.from_persist(data)
+        if parsed is None:
+            carrierroute.clear_carrier_route_persist()
+            return
+        if carrierroute.carrier_reached_destination(
+            parsed.jumps,
+            system=self.state.carrier.system,
+            address=self.state.carrier.address,
+        ):
+            carrierroute.clear_carrier_route_persist()
+            return
+        tab.restore(data)
+        tab.set_state(self.state)
 
     def plot_route_to_carrier(self) -> None:
         """Маршрут Spansh до карриера в EDHUD (не прокладка в игре; из шапки убран)."""

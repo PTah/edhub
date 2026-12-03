@@ -12,8 +12,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
 
+from . import config as config_mod
 from .route import Route, RouteHop
 
 API = "https://spansh.co.uk/api/fleetcarrier/route"
@@ -73,6 +75,24 @@ class CarrierJump:
             star_pos=pos,
         )
 
+    def to_dict(self) -> dict:
+        data = {
+            "name": self.name,
+            "distance": self.distance,
+            "distance_to_destination": self.distance_to_destination,
+            "fuel_used": self.fuel_used,
+            "fuel_in_tank": self.fuel_in_tank,
+            "must_restock": 1 if self.must_restock else 0,
+            "restock_amount": self.restock_amount,
+            "has_icy_ring": bool(self.has_icy_ring),
+            "is_desired_destination": 1 if self.is_destination else 0,
+        }
+        if self.address is not None:
+            data["id64"] = self.address
+        if self.star_pos is not None:
+            data["x"], data["y"], data["z"] = self.star_pos
+        return data
+
 
 @dataclass
 class CarrierRouteResult:
@@ -86,6 +106,90 @@ class CarrierRouteResult:
     @property
     def restock_stops(self) -> int:
         return sum(1 for jump in self.jumps if jump.must_restock or jump.restock_amount > 0)
+
+    def to_persist(self) -> dict:
+        return {
+            "version": 1,
+            "jumps": [jump.to_dict() for jump in self.jumps],
+            "raw": dict(self.raw or {}),
+        }
+
+    @classmethod
+    def from_persist(cls, data: dict | None) -> "CarrierRouteResult | None":
+        if not isinstance(data, dict):
+            return None
+        jumps_raw = data.get("jumps")
+        if not isinstance(jumps_raw, list):
+            return None
+        jumps: list[CarrierJump] = []
+        for raw in jumps_raw:
+            if not isinstance(raw, dict):
+                continue
+            jump = CarrierJump.from_raw(raw)
+            if jump is not None:
+                jumps.append(jump)
+        if len(jumps) < 2:
+            return None
+        raw = data.get("raw") if isinstance(data.get("raw"), dict) else {}
+        return cls(jumps=jumps, raw=raw)
+
+
+def carrier_route_path() -> Path:
+    return config_mod.app_dir() / "carrier_route.json"
+
+
+def save_carrier_route_persist(payload: dict) -> bool:
+    """Сохранить активный маршрут вкладки Carrier route на диск."""
+    path = carrier_route_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+
+def load_carrier_route_persist() -> dict | None:
+    path = carrier_route_path()
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def clear_carrier_route_persist() -> None:
+    path = carrier_route_path()
+    try:
+        if path.exists():
+            path.unlink()
+    except OSError:
+        pass
+
+
+def carrier_reached_destination(
+    jumps: list[CarrierJump],
+    *,
+    system: str | None,
+    address: int | None = None,
+) -> bool:
+    """Носитель на конечной точке сохранённого маршрута."""
+    if len(jumps) < 2:
+        return False
+    dest = jumps[-1]
+    start = jumps[0]
+    if dest.name.casefold() == start.name.casefold() and (
+        dest.address is None or start.address is None or dest.address == start.address
+    ):
+        return False
+    if address is not None and dest.address is not None and int(address) == int(dest.address):
+        return True
+    name = (system or "").strip()
+    if not name:
+        return False
+    return name.casefold() == dest.name.casefold()
 
 
 def _json_body(raw: bytes | str) -> dict | list:
