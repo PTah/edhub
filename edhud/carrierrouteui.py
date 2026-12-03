@@ -1,4 +1,4 @@
-"""Вкладка Summary «Carrier route»: плоттер маршрута флотоносца через Spansh."""
+"""Вкладка Summary «Carrier route»: локальный FC-плоттер (procgen) + опция Spansh."""
 from __future__ import annotations
 
 import threading
@@ -22,7 +22,7 @@ COLUMNS: tuple[tuple[str, str, int, str], ...] = (
 
 
 class CarrierRouteTab:
-    """Форма Spansh Fleet Carrier Router + таблица прыжков."""
+    """Форма маршрута флотоносца: procgen по умолчанию, Spansh по галочке."""
 
     def __init__(
         self,
@@ -163,7 +163,21 @@ class CarrierRouteTab:
             selectcolor=colors["panel"],
             font=font,
         )
-        self.calc_fuel.pack(side="left", padx=(4, 0))
+        self.calc_fuel.pack(side="left", padx=(4, 8))
+
+        self.spansh_var = tk.BooleanVar(value=False)
+        self.spansh = tk.Checkbutton(
+            row2,
+            text=t("carrier.use_spansh"),
+            variable=self.spansh_var,
+            bg=colors["bg"],
+            fg=colors["text"],
+            activebackground=colors["bg"],
+            activeforeground=colors["text"],
+            selectcolor=colors["panel"],
+            font=font,
+        )
+        self.spansh.pack(side="left", padx=(4, 0))
 
         row3 = tk.Frame(self.frame, bg=colors["bg"])
         row3.pack(fill="x", pady=(0, 6))
@@ -299,14 +313,15 @@ class CarrierRouteTab:
                 font=font,
             )
         self.load_btn.configure(disabledforeground=colors["muted"])
-        self.calc_fuel.configure(
-            bg=colors["bg"],
-            fg=colors["text"],
-            activebackground=colors["bg"],
-            activeforeground=colors["text"],
-            selectcolor=colors["panel"],
-            font=font,
-        )
+        for check in (self.calc_fuel, self.spansh):
+            check.configure(
+                bg=colors["bg"],
+                fg=colors["text"],
+                activebackground=colors["bg"],
+                activeforeground=colors["text"],
+                selectcolor=colors["panel"],
+                font=font,
+            )
         self.tree.tag_configure("restock", foreground=colors["warn"])
         self.tree.tag_configure("dest", foreground=colors["accent"])
 
@@ -317,6 +332,7 @@ class CarrierRouteTab:
         self.fuel_lbl.configure(text=t("carrier.fuel"))
         self.cargo_lbl.configure(text=t("carrier.cargo_tritium"))
         self.calc_fuel.configure(text=t("carrier.calc_fuel"))
+        self.spansh.configure(text=t("carrier.use_spansh"))
         self.reverse_btn.configure(text=t("carrier.reverse"))
         self.calc_btn.configure(text=t("carrier.calc"))
         self.load_btn.configure(text=t("carrier.load"))
@@ -345,15 +361,46 @@ class CarrierRouteTab:
         known = {
             "resolve": t("carrier.state_resolve"),
             "queued": t("carrier.state_queued"),
+            "local": t("carrier.state_local"),
             "ok": t("carrier.state_ok"),
         }
         text = known.get(state, t("carrier.progress", state=state))
         self.status.configure(text=text, fg=self.colors["muted"])
 
+    def _position_hints(self, source: str, dest: str) -> dict:
+        """Подсказки XYZ/id64 из текущего state (носитель / система командира)."""
+        hints: dict = {}
+        state = self._state
+        if state is None:
+            return hints
+        src_key = source.casefold()
+        dst_key = dest.casefold()
+        carrier = state.carrier
+        if carrier.system and carrier.system.casefold() == src_key:
+            if carrier.star_pos is not None:
+                hints["source_pos"] = tuple(float(v) for v in carrier.star_pos)
+            if carrier.address:
+                hints["source_id64"] = int(carrier.address)
+        if state.system.name and state.system.name.casefold() == src_key and state.system.star_pos:
+            hints.setdefault("source_pos", tuple(float(v) for v in state.system.star_pos))
+            if state.system.address:
+                hints.setdefault("source_id64", int(state.system.address))
+        if state.system.name and state.system.name.casefold() == dst_key and state.system.star_pos:
+            hints["dest_pos"] = tuple(float(v) for v in state.system.star_pos)
+            if state.system.address:
+                hints["dest_id64"] = int(state.system.address)
+        if carrier.system and carrier.system.casefold() == dst_key:
+            if carrier.star_pos is not None:
+                hints["dest_pos"] = tuple(float(v) for v in carrier.star_pos)
+            if carrier.address:
+                hints["dest_id64"] = int(carrier.address)
+        return hints
+
     def _calc(self) -> None:
         if self._busy:
             return
-        if self.network_allowed is not None and not self.network_allowed():
+        use_spansh = bool(self.spansh_var.get())
+        if use_spansh and self.network_allowed is not None and not self.network_allowed():
             self.status.configure(text=t("carrier.offline"), fg=self.colors["warn"])
             return
         source = (self.source.get() or "").strip()
@@ -377,10 +424,14 @@ class CarrierRouteTab:
                 fg=self.colors["warn"],
             )
             return
+        hints = self._position_hints(source, dest)
         self._busy = True
         self.calc_btn.configure(state="disabled")
         self.load_btn.configure(state="disabled")
-        self.status.configure(text=t("carrier.searching"), fg=self.colors["muted"])
+        self.status.configure(
+            text=t("carrier.searching_spansh" if use_spansh else "carrier.searching_local"),
+            fg=self.colors["muted"],
+        )
 
         def work() -> None:
             error = None
@@ -389,10 +440,15 @@ class CarrierRouteTab:
                 result = carrierroute.plot_carrier_route(
                     source,
                     dest,
+                    engine="spansh" if use_spansh else "local",
                     capacity_used=used,
                     fuel_loaded=fuel,
                     tritium_stored=cargo,
                     calculate_starting_fuel=bool(self.calc_fuel_var.get()),
+                    source_pos=hints.get("source_pos"),
+                    source_id64=hints.get("source_id64"),
+                    dest_pos=hints.get("dest_pos"),
+                    dest_id64=hints.get("dest_id64"),
                     progress=lambda state: self.frame.after(
                         0, lambda s=state: self._set_progress(s)
                     ),

@@ -1,4 +1,4 @@
-"""Spansh Fleet Carrier Router: разбор ответа и вкладка Summary."""
+"""Carrier route: локальный plotter + Spansh разбор + вкладка Summary."""
 from __future__ import annotations
 
 import os
@@ -9,7 +9,7 @@ from pathlib import Path
 os.environ.setdefault("EDHUD_LANG", "ru")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from edhud import carrierroute  # noqa: E402
+from edhud import carrierplot, carrierroute  # noqa: E402
 from edhud.model import GameState  # noqa: E402
 
 
@@ -109,6 +109,30 @@ class CarrierRouteParseTests(unittest.TestCase):
         self.assertIn("1000", str(raised.exception))
 
 
+class CarrierLocalPlotTests(unittest.TestCase):
+    def test_kyloalz_local_route(self) -> None:
+        result = carrierroute.plot_carrier_route(
+            "Kyloalz ML-B c2-64",
+            "Kyloalz BH-U b49-7",
+            engine="local",
+            calculate_starting_fuel=True,
+        )
+        self.assertGreaterEqual(len(result.jumps), 2)
+        self.assertEqual(result.jumps[0].name, "Kyloalz ML-B c2-64")
+        self.assertEqual(result.jumps[-1].name, "Kyloalz BH-U b49-7")
+        self.assertTrue(result.jumps[-1].is_destination)
+        for jump in result.jumps[1:]:
+            self.assertLessEqual(jump.distance, carrierplot.MAX_JUMP_LY + 1e-3)
+        self.assertGreater(result.total_fuel, 0.0)
+        self.assertEqual(result.raw.get("engine"), "local")
+
+    def test_sol_known_position(self) -> None:
+        node = carrierplot.resolve_system("Sol")
+        self.assertAlmostEqual(node.pos[0], 0.0)
+        self.assertAlmostEqual(node.pos[1], 0.0)
+        self.assertAlmostEqual(node.pos[2], 0.0)
+
+
 class CarrierRouteTabTests(unittest.TestCase):
     def setUp(self) -> None:
         import tkinter as tk
@@ -147,6 +171,7 @@ class CarrierRouteTabTests(unittest.TestCase):
         self.assertEqual(w.carrier_tab.source.get(), "Carrier Home")
         self.assertEqual(w.carrier_tab.fuel.get(), "850")
         self.assertEqual(w.carrier_tab.used.get(), "1200")
+        self.assertFalse(w.carrier_tab.spansh_var.get())
 
     def test_manual_carrier_tab_survives_ticks(self) -> None:
         w = self.window

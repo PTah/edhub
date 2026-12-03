@@ -1,10 +1,8 @@
-"""Маршрут флотоносца через Spansh Fleet Carrier Router.
+"""Маршрут флотоносца: локальный procgen (по умолчанию) + опция Spansh.
 
-POST https://spansh.co.uk/api/fleetcarrier/route → job → GET /api/results/<job>.
-Ответ: result.jumps[] с name/distance/fuel_used/must_restock и т.п.
-
-Как на сайте Spansh: в `source`/`destinations` лучше слать id64 (systemParameter),
-бак трития не больше 1000 т, типы носителя fleet/squadron задают mass/capacity.
+Локальный движок — ``carrierplot`` (прыжок ≤500 ly, тритий как в игре).
+Spansh: POST https://spansh.co.uk/api/fleetcarrier/route → job → GET /api/results/<job>.
+Бак трития не больше 1000 т; типы носителя fleet/squadron задают mass/capacity.
 """
 from __future__ import annotations
 
@@ -225,7 +223,7 @@ def route_from_carrier_result(result: dict | CarrierRouteResult, source: str = "
     return route
 
 
-def plot_carrier_route(
+def plot_carrier_route_spansh(
     source: str,
     destinations: str | list[str],
     *,
@@ -240,7 +238,7 @@ def plot_carrier_route(
     poll: float = 1.5,
     progress: Callable[[str], None] | None = None,
 ) -> CarrierRouteResult:
-    """Строит маршрут носителя source → destinations. RuntimeError при неудаче."""
+    """Маршрут через Spansh Fleet Carrier Router."""
     start = (source or "").strip()
     dests = _destinations_list(destinations)
     if not start:
@@ -295,9 +293,10 @@ def plot_carrier_route(
         try:
             status, data = _get(RESULTS + str(job), timeout=30)
         except SpanshHTTPError as exc:
-            # провал маршрута у Spansh часто приходит как HTTP 500 + JSON reason
             raise RuntimeError(f"spansh: {exc}") from exc
         except (urllib.error.URLError, TimeoutError):
+            continue
+        if not isinstance(data, dict):
             continue
         state = str(data.get("state") or data.get("status") or "")
         if state and state != last_state and progress:
@@ -317,3 +316,61 @@ def plot_carrier_route(
         if status >= 400:
             raise RuntimeError(f"spansh: {_error_message(data, f'HTTP {status}')}")
     raise RuntimeError("spansh: время ожидания маршрута носителя истекло")
+
+
+def plot_carrier_route(
+    source: str,
+    destinations: str | list[str],
+    *,
+    engine: str = "local",
+    carrier_type: str = "fleet",
+    capacity: float | None = None,
+    mass: float | None = None,
+    capacity_used: float = 0.0,
+    fuel_loaded: float = 1000.0,
+    tritium_stored: float = 0.0,
+    calculate_starting_fuel: bool = True,
+    source_pos: tuple[float, float, float] | None = None,
+    source_id64: int | None = None,
+    dest_pos: tuple[float, float, float] | None = None,
+    dest_id64: int | None = None,
+    timeout: float = 300.0,
+    poll: float = 1.5,
+    progress: Callable[[str], None] | None = None,
+) -> CarrierRouteResult:
+    """Маршрут носителя: ``local`` (procgen) по умолчанию, ``spansh`` — запасной."""
+    mode = (engine or "local").strip().lower()
+    if mode in ("local", "procgen", "auto"):
+        from . import carrierplot
+
+        try:
+            return carrierplot.plot_carrier_route_local(
+                source,
+                destinations,
+                capacity_used=capacity_used,
+                fuel_loaded=fuel_loaded,
+                tritium_stored=tritium_stored,
+                calculate_starting_fuel=calculate_starting_fuel,
+                source_pos=source_pos,
+                source_id64=source_id64,
+                dest_pos=dest_pos,
+                dest_id64=dest_id64,
+                progress=progress,
+            )
+        except Exception:
+            if mode != "auto":
+                raise
+    return plot_carrier_route_spansh(
+        source,
+        destinations,
+        carrier_type=carrier_type,
+        capacity=capacity,
+        mass=mass,
+        capacity_used=capacity_used,
+        fuel_loaded=fuel_loaded,
+        tritium_stored=tritium_stored,
+        calculate_starting_fuel=calculate_starting_fuel,
+        timeout=timeout,
+        poll=poll,
+        progress=progress,
+    )
