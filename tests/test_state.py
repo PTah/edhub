@@ -3616,6 +3616,30 @@ class AppearanceTests(unittest.TestCase):
         self.assertEqual(str(window.win.wm_state()), "withdrawn")
         self.assertFalse(bool(window.win.winfo_viewable()))
 
+    def test_mainwindow_restores_saved_geometry_on_show(self):
+        """icon+withdraw не должны затирать main_geometry до minsize 720x360."""
+        import tkinter as tk
+
+        from edhud.mainwindow import MainWindow, _geometry_size
+
+        cfg = Config()
+        cfg.main_geometry = "1657x820+-6+200"
+        cfg.main_x = -6
+        cfg.main_y = 200
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        window = MainWindow(root, cfg=cfg)
+        window.apply_look(cfg)
+        window.show()
+        root.update_idletasks()
+        root.update()
+        size = _geometry_size(window.win.geometry())
+        self.assertEqual(size, "1657x820", window.win.geometry())
+        self.assertEqual(window.win.winfo_width(), 1657)
+        self.assertEqual(window.win.winfo_height(), 820)
+        self.assertEqual(_geometry_size(cfg.main_geometry), "1657x820")
+
 
 class BodySortTests(unittest.TestCase):
     """Сортировка Bodies по клику на шапку: Имя / Цена картографии / ls."""

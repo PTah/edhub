@@ -558,6 +558,17 @@ def _geometry_xy(geometry: str) -> tuple[int, int]:
     return 0, 0
 
 
+def _geometry_size(geometry: str) -> str | None:
+    """Кусок WxH из geometry; None если размера нет."""
+    import re
+
+    text = (geometry or "").strip()
+    if not text:
+        return None
+    match = re.match(r"(\d+x\d+)", text, flags=re.IGNORECASE)
+    return match.group(1) if match else None
+
+
 class MainWindow:
     """Окно программы: скрытие = withdraw, выход только через App.request_quit."""
 
@@ -646,7 +657,8 @@ class MainWindow:
         self._route_jump_marks: dict = {}
         self._route_state: GameState | None = None
         self._last_route_key: tuple | None = None
-        self.win.after(80, self._enable_layout_persist)
+        # _layout_ready включаем только в show(): иначе Configure после deiconify
+        # успевает записать в конфиг «200x200»/minsize вместо сохранённого размера.
         self.win.after(1000, self._tick_carrier)
         self.win.bind("<Configure>", self._on_window_configure, add="+")
 
@@ -1571,16 +1583,36 @@ class MainWindow:
             pass
 
     def _apply_saved_position(self) -> None:
+        """Восстановить размер/позицию из конфига.
+
+        Важно брать WxH из `cfg.main_geometry`, а не из `win.geometry()`:
+        после `icon.apply_icon` и до map Tk часто отдаёт 200x200, и запись
+        этого размера обратно убивает сохранённую геометрию (потом minsize
+        720x360 — окно Summary каждый старт «сбрасывается»).
+        """
         if self.cfg is None:
             return
+        saved = (getattr(self.cfg, "main_geometry", None) or "").strip()
         x = getattr(self.cfg, "main_x", None)
         y = getattr(self.cfg, "main_y", None)
-        if x is None and y is None:
+        if not saved and x is None and y is None:
             return
-        self.win.update_idletasks()
-        geom = self.win.geometry()
-        size = geom.split("+", 1)[0].split("-", 1)[0]
-        cx, cy = _geometry_xy(geom)
+        size = _geometry_size(saved) if saved else None
+        if not size:
+            try:
+                self.win.update_idletasks()
+                size = _geometry_size(self.win.geometry())
+            except tk.TclError:
+                size = None
+        if not size:
+            size = "980x520"
+        if saved:
+            cx, cy = _geometry_xy(saved)
+        else:
+            try:
+                cx, cy = _geometry_xy(self.win.geometry())
+            except tk.TclError:
+                cx, cy = 0, 0
         nx = int(x) if x is not None else cx
         ny = int(y) if y is not None else cy
         self.win.geometry(f"{size}+{nx}+{ny}")
@@ -1610,13 +1642,16 @@ class MainWindow:
     # ----------------------------------------------------------------- show
     def show(self) -> None:
         self._visible = True
+        # До и после map: icon/withdraw могут отложить размер до deiconify.
+        self._apply_saved_position()
         self.win.deiconify()
+        self._apply_saved_position()
         self.win.lift()
         try:
             self.win.focus_force()
         except tk.TclError:
             pass
-        self.win.after(30, self._enable_layout_persist)
+        self.win.after(50, self._enable_layout_persist)
 
     def hide(self) -> None:
         self._persist_layout(write=False)
