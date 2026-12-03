@@ -214,6 +214,12 @@ class Config:
     expensive_planet_credits: int = 2_500_000
     # озвучивать ли сумму картографии вместе с «дорогая планета» (по умолчанию нет)
     voice_expensive_planet_value: bool = False
+    # FSS/Codex: NSP, мегашипы, таргоиды / Стражи / NHSS
+    voice_poi_signals: bool = True
+    # Scan: нейтронка / ЧД / Вольф—Райе / белый карлик
+    voice_rare_stars: bool = True
+    # FSS: туристический маяк
+    voice_tourist_beacon: bool = False
     voice_rate: int = 0  # SAPI Rate -10..10
     # живой фид EDDN (ZeroMQ); pyzmq не обязателен — есть встроенный ZMTP-клиент
     eddn_enabled: bool = True
