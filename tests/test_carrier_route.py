@@ -1,0 +1,142 @@
+"""Spansh Fleet Carrier Router: разбор ответа и вкладка Summary."""
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("EDHUD_LANG", "ru")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from edhud import carrierroute  # noqa: E402
+from edhud.model import GameState  # noqa: E402
+
+
+SAMPLE_RESULT = {
+    "jumps": [
+        {
+            "name": "Sol",
+            "distance": 0,
+            "distance_to_destination": 100.0,
+            "fuel_in_tank": 1000,
+            "fuel_used": 0,
+            "has_icy_ring": False,
+            "id64": "10477373803",
+            "is_desired_destination": 0,
+            "must_restock": 0,
+            "restock_amount": 0,
+            "x": 0,
+            "y": 0,
+            "z": 0,
+        },
+        {
+            "name": "Way Point",
+            "distance": 480.5,
+            "distance_to_destination": 40.0,
+            "fuel_in_tank": 120,
+            "fuel_used": 880,
+            "has_icy_ring": True,
+            "id64": "11",
+            "is_desired_destination": 0,
+            "must_restock": 1,
+            "restock_amount": 700,
+            "x": 100,
+            "y": 0,
+            "z": 0,
+        },
+        {
+            "name": "Alpha Centauri",
+            "distance": 40.0,
+            "distance_to_destination": 0,
+            "fuel_in_tank": 800,
+            "fuel_used": 20,
+            "has_icy_ring": False,
+            "id64": "1178708478315",
+            "is_desired_destination": 1,
+            "must_restock": 0,
+            "restock_amount": 0,
+            "x": 3.0,
+            "y": 0,
+            "z": 3.0,
+        },
+    ]
+}
+
+
+class CarrierRouteParseTests(unittest.TestCase):
+    def test_parse_jumps_and_route(self) -> None:
+        parsed = carrierroute.parse_carrier_result(SAMPLE_RESULT)
+        self.assertEqual(len(parsed.jumps), 3)
+        self.assertEqual(parsed.jumps[0].name, "Sol")
+        self.assertTrue(parsed.jumps[1].must_restock)
+        self.assertEqual(parsed.restock_stops, 1)
+        self.assertAlmostEqual(parsed.total_fuel, 900.0)
+
+        route = carrierroute.route_from_carrier_result(parsed)
+        self.assertEqual(route.source, "carrier")
+        self.assertTrue(route.locked)
+        self.assertEqual([hop.system for hop in route.hops], ["Sol", "Way Point", "Alpha Centauri"])
+        self.assertEqual(route.hops[0].jumps, 0)
+        self.assertEqual(route.hops[1].jumps, 1)
+        self.assertEqual(route.hops[1].address, 11)
+
+    def test_destinations_text_splits(self) -> None:
+        self.assertEqual(
+            carrierroute._destinations_text("A, B\nC;D"),
+            "A,B,C,D",
+        )
+
+
+class CarrierRouteTabTests(unittest.TestCase):
+    def setUp(self) -> None:
+        import tkinter as tk
+
+        from edhud.mainwindow import MainWindow
+
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.window = MainWindow(self.root)
+        self.state = GameState()
+        self.state.system.address = 1
+        self.state.system.name = "Here"
+        self.state.carrier.system = "Carrier Home"
+        self.state.carrier.fuel_level = 850.0
+        self.state.carrier.cargo_used = 1200.0
+        self.state.view_tab = "bodies"
+
+    def tearDown(self) -> None:
+        self.window.destroy()
+        self.root.destroy()
+
+    def test_tab_exists_after_mining_and_prefills(self) -> None:
+        w = self.window
+        tabs = list(w.nb.tabs())
+        mining = str(w.tab_mining)
+        carrier = str(w.tab_carrier)
+        self.assertIn(mining, tabs)
+        self.assertIn(carrier, tabs)
+        self.assertEqual(tabs.index(carrier), tabs.index(mining) + 1)
+
+        w.update_state(self.state)
+        w.nb.select(w.tab_carrier)
+        w.win.update()
+        w._on_tab_changed()
+        self.assertEqual(w._shown_tab, "carrier")
+        self.assertEqual(w.carrier_tab.source.get(), "Carrier Home")
+        self.assertEqual(w.carrier_tab.fuel.get(), "850")
+        self.assertEqual(w.carrier_tab.used.get(), "1200")
+
+    def test_manual_carrier_tab_survives_ticks(self) -> None:
+        w = self.window
+        w.update_state(self.state)
+        w.nb.select(w.tab_carrier)
+        w.win.update()
+        w._on_tab_changed()
+        w.update_state(self.state)
+        w.win.update()
+        self.assertEqual(w.nb.select(), str(w.tab_carrier))
+
+
+if __name__ == "__main__":
+    unittest.main()

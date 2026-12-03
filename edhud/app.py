@@ -747,6 +747,7 @@ class App:
             on_copy_carrier=self.copy_system_name,
             on_plot_to_carrier=self.plot_route_to_carrier,
             on_load_sphere_route=self.load_sphere_route,
+            on_load_carrier_route=self.load_carrier_route,
         )
         self.mainwindow.apply_look(self.cfg)
         self.mainwindow.show()
@@ -862,6 +863,26 @@ class App:
         hop = route.next_hop(self.state.system.name)
         if hop is not None:
             self.copy_system_name(hop.system)
+        return len(route.hops)
+
+    def load_carrier_route(self, route) -> int:
+        """Маршрут флотоносца (Spansh FC) → залоченный Route/HUD + следующая в буфер."""
+        if route is None or len(getattr(route, "hops", []) or []) < 2:
+            return 0
+        self.state.route = route
+        self.state.route.locked = True
+        self.state.sync_route_discoverers()
+        self.state.view_tab = "route"
+        # для носителя «следующая» — относительно системы носителя, иначе корабля
+        here = self.state.carrier.system or self.state.system.name
+        hop = route.next_hop(here)
+        if hop is not None:
+            self.copy_system_name(hop.system)
+        if self.mainwindow is not None:
+            try:
+                self.mainwindow.nb.select(self.mainwindow.tab_route)
+            except Exception:
+                pass
         return len(route.hops)
 
     def plot_route_to_carrier(self) -> None:

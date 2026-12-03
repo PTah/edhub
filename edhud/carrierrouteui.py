@@ -1,0 +1,473 @@
+"""Вкладка Summary «Carrier route»: плоттер маршрута флотоносца через Spansh."""
+from __future__ import annotations
+
+import threading
+import tkinter as tk
+from tkinter import ttk
+from typing import Callable
+
+from . import carrierroute
+from .i18n import t
+from .route import Route
+
+COLUMNS: tuple[tuple[str, str, int, str], ...] = (
+    ("idx", "carrier.col_idx", 40, "center"),
+    ("system", "carrier.col_system", 180, "w"),
+    ("leg", "carrier.col_leg", 90, "e"),
+    ("fuel", "carrier.col_fuel", 90, "e"),
+    ("tank", "carrier.col_tank", 90, "e"),
+    ("restock", "carrier.col_restock", 110, "w"),
+    ("note", "carrier.col_note", 140, "w"),
+)
+
+
+class CarrierRouteTab:
+    """Форма Spansh Fleet Carrier Router + таблица прыжков."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        *,
+        colors: dict,
+        ui_family: str,
+        ui_size: int,
+        on_load_route: Callable[[Route], int] | None = None,
+        on_copy_system: Callable[[str], None] | None = None,
+        network_allowed: Callable[[], bool] | None = None,
+    ) -> None:
+        self.colors = colors
+        self._ui_family = ui_family
+        self._ui_size = ui_size
+        self.on_load_route = on_load_route
+        self.on_copy_system = on_copy_system
+        self.network_allowed = network_allowed
+        self._state = None
+        self._busy = False
+        self._jumps: list[carrierroute.CarrierJump] = []
+        self._dest_touched = False
+        self._fuel_touched = False
+        self._used_touched = False
+
+        self.frame = ttk.Frame(parent, style="ED.TFrame", padding=8)
+        self._build()
+
+    # ---------------------------------------------------------------- UI
+    def _font(self) -> tuple[str, int]:
+        return (self._ui_family, self._ui_size)
+
+    def _build(self) -> None:
+        colors = self.colors
+        font = self._font()
+        bar = tk.Frame(self.frame, bg=colors["bg"])
+        bar.pack(fill="x", pady=(0, 4))
+        self._bar = bar
+
+        self.source_lbl = tk.Label(bar, text=t("carrier.source"), bg=colors["bg"], fg=colors["muted"], font=font)
+        self.source_lbl.pack(side="left")
+        self.source = tk.Entry(
+            bar,
+            width=22,
+            bg=colors["row"],
+            fg=colors["text"],
+            insertbackground=colors["text"],
+            relief="flat",
+            font=font,
+        )
+        self.source.pack(side="left", padx=(6, 10))
+
+        self.dest_lbl = tk.Label(bar, text=t("carrier.dest"), bg=colors["bg"], fg=colors["muted"], font=font)
+        self.dest_lbl.pack(side="left")
+        self.dest = tk.Entry(
+            bar,
+            width=28,
+            bg=colors["row"],
+            fg=colors["text"],
+            insertbackground=colors["text"],
+            relief="flat",
+            font=font,
+        )
+        self.dest.pack(side="left", padx=(6, 8))
+        self.dest.bind("<Key>", self._mark_dest)
+
+        self.reverse_btn = tk.Button(
+            bar,
+            text=t("carrier.reverse"),
+            command=self._reverse,
+            bg=colors["panel"],
+            fg=colors["fg"],
+            activebackground=colors["sel"],
+            activeforeground=colors["fg"],
+            relief="flat",
+            font=font,
+            padx=8,
+        )
+        self.reverse_btn.pack(side="left")
+
+        row2 = tk.Frame(self.frame, bg=colors["bg"])
+        row2.pack(fill="x", pady=(0, 4))
+        self._row2 = row2
+
+        self.used_lbl = tk.Label(row2, text=t("carrier.used"), bg=colors["bg"], fg=colors["muted"], font=font)
+        self.used_lbl.pack(side="left")
+        self.used = tk.Entry(
+            row2,
+            width=8,
+            bg=colors["row"],
+            fg=colors["text"],
+            insertbackground=colors["text"],
+            relief="flat",
+            font=font,
+        )
+        self.used.insert(0, "0")
+        self.used.pack(side="left", padx=(6, 10))
+        self.used.bind("<Key>", self._mark_used)
+
+        self.fuel_lbl = tk.Label(row2, text=t("carrier.fuel"), bg=colors["bg"], fg=colors["muted"], font=font)
+        self.fuel_lbl.pack(side="left")
+        self.fuel = tk.Entry(
+            row2,
+            width=8,
+            bg=colors["row"],
+            fg=colors["text"],
+            insertbackground=colors["text"],
+            relief="flat",
+            font=font,
+        )
+        self.fuel.insert(0, "1000")
+        self.fuel.pack(side="left", padx=(6, 10))
+        self.fuel.bind("<Key>", self._mark_fuel)
+
+        self.cargo_lbl = tk.Label(row2, text=t("carrier.cargo_tritium"), bg=colors["bg"], fg=colors["muted"], font=font)
+        self.cargo_lbl.pack(side="left")
+        self.cargo_tritium = tk.Entry(
+            row2,
+            width=8,
+            bg=colors["row"],
+            fg=colors["text"],
+            insertbackground=colors["text"],
+            relief="flat",
+            font=font,
+        )
+        self.cargo_tritium.insert(0, "0")
+        self.cargo_tritium.pack(side="left", padx=(6, 10))
+
+        self.calc_fuel_var = tk.BooleanVar(value=False)
+        self.calc_fuel = tk.Checkbutton(
+            row2,
+            text=t("carrier.calc_fuel"),
+            variable=self.calc_fuel_var,
+            bg=colors["bg"],
+            fg=colors["text"],
+            activebackground=colors["bg"],
+            activeforeground=colors["text"],
+            selectcolor=colors["panel"],
+            font=font,
+        )
+        self.calc_fuel.pack(side="left", padx=(4, 0))
+
+        row3 = tk.Frame(self.frame, bg=colors["bg"])
+        row3.pack(fill="x", pady=(0, 6))
+        self._row3 = row3
+        self.calc_btn = tk.Button(
+            row3,
+            text=t("carrier.calc"),
+            command=self._calc,
+            bg=colors["panel"],
+            fg=colors["fg"],
+            activebackground=colors["sel"],
+            activeforeground=colors["fg"],
+            relief="flat",
+            font=font,
+            padx=10,
+        )
+        self.calc_btn.pack(side="left")
+        self.load_btn = tk.Button(
+            row3,
+            text=t("carrier.load"),
+            command=self._load,
+            state="disabled",
+            bg=colors["panel"],
+            fg=colors["fg"],
+            activebackground=colors["sel"],
+            activeforeground=colors["fg"],
+            disabledforeground=colors["muted"],
+            relief="flat",
+            font=font,
+            padx=10,
+        )
+        self.load_btn.pack(side="left", padx=(8, 0))
+        self.source.bind("<Return>", lambda _e: self._calc())
+        self.dest.bind("<Return>", lambda _e: self._calc())
+
+        self.status = tk.Label(
+            self.frame,
+            text=t("carrier.hint"),
+            bg=colors["bg"],
+            fg=colors["muted"],
+            anchor="w",
+            font=font,
+            justify="left",
+        )
+        self.status.pack(fill="x", pady=(0, 6))
+
+        host = tk.Frame(self.frame, bg=colors["bg"])
+        host.pack(fill="both", expand=True)
+        host.grid_columnconfigure(0, weight=1)
+        host.grid_rowconfigure(0, weight=1)
+        keys = tuple(key for key, *_rest in COLUMNS)
+        self.tree = ttk.Treeview(host, columns=keys, show="headings", style="ED.Treeview")
+        for key, title_key, width, anchor in COLUMNS:
+            self.tree.heading(key, text=t(title_key), anchor=anchor)
+            self.tree.column(key, width=width, minwidth=36, anchor=anchor, stretch=False)
+        scroll = ttk.Scrollbar(host, orient="vertical", command=self.tree.yview)
+        xscroll = ttk.Scrollbar(host, orient="horizontal", command=self.tree.xview)
+        self.tree.configure(yscrollcommand=scroll.set, xscrollcommand=xscroll.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        scroll.grid(row=0, column=1, sticky="ns")
+        xscroll.grid(row=1, column=0, sticky="ew")
+        self.tree.tag_configure("restock", foreground=colors["warn"])
+        self.tree.tag_configure("dest", foreground=colors["accent"])
+        self.tree.bind("<Double-Button-1>", self._on_double)
+
+    # --------------------------------------------------------- state sync
+    def set_state(self, state) -> None:
+        self._state = state
+        self._fill_defaults(force=False)
+
+    def on_show(self) -> None:
+        self._fill_defaults(force=False)
+
+    def _mark_dest(self, _event=None) -> None:
+        self._dest_touched = True
+
+    def _mark_fuel(self, _event=None) -> None:
+        self._fuel_touched = True
+
+    def _mark_used(self, _event=None) -> None:
+        self._used_touched = True
+
+    def _fill_defaults(self, force: bool = False) -> None:
+        state = self._state
+        if state is None:
+            return
+        carrier = state.carrier
+        source = (carrier.system or state.system.name or "").strip()
+        if source and (force or not (self.source.get() or "").strip()):
+            self.source.delete(0, "end")
+            self.source.insert(0, source)
+        if not self._fuel_touched and carrier.fuel_level is not None:
+            self.fuel.delete(0, "end")
+            self.fuel.insert(0, f"{float(carrier.fuel_level):g}")
+        if not self._used_touched and carrier.cargo_used is not None:
+            self.used.delete(0, "end")
+            self.used.insert(0, f"{float(carrier.cargo_used):g}")
+
+    # -------------------------------------------------------------- theme
+    def paint(self) -> None:
+        colors = self.colors
+        font = self._font()
+        for frame in (self._bar, self._row2, self._row3):
+            frame.configure(bg=colors["bg"])
+        for label in (
+            self.source_lbl,
+            self.dest_lbl,
+            self.used_lbl,
+            self.fuel_lbl,
+            self.cargo_lbl,
+            self.status,
+        ):
+            label.configure(bg=colors["bg"], font=font)
+        self.source_lbl.configure(fg=colors["muted"])
+        self.dest_lbl.configure(fg=colors["muted"])
+        self.used_lbl.configure(fg=colors["muted"])
+        self.fuel_lbl.configure(fg=colors["muted"])
+        self.cargo_lbl.configure(fg=colors["muted"])
+        self.status.configure(fg=colors["muted"])
+        for entry in (self.source, self.dest, self.used, self.fuel, self.cargo_tritium):
+            entry.configure(
+                bg=colors["row"],
+                fg=colors["text"],
+                insertbackground=colors["text"],
+                font=font,
+            )
+        for button in (self.reverse_btn, self.calc_btn, self.load_btn):
+            button.configure(
+                bg=colors["panel"],
+                fg=colors["fg"],
+                activebackground=colors["sel"],
+                activeforeground=colors["fg"],
+                font=font,
+            )
+        self.load_btn.configure(disabledforeground=colors["muted"])
+        self.calc_fuel.configure(
+            bg=colors["bg"],
+            fg=colors["text"],
+            activebackground=colors["bg"],
+            activeforeground=colors["text"],
+            selectcolor=colors["panel"],
+            font=font,
+        )
+        self.tree.tag_configure("restock", foreground=colors["warn"])
+        self.tree.tag_configure("dest", foreground=colors["accent"])
+
+    def refresh_texts(self) -> None:
+        self.source_lbl.configure(text=t("carrier.source"))
+        self.dest_lbl.configure(text=t("carrier.dest"))
+        self.used_lbl.configure(text=t("carrier.used"))
+        self.fuel_lbl.configure(text=t("carrier.fuel"))
+        self.cargo_lbl.configure(text=t("carrier.cargo_tritium"))
+        self.calc_fuel.configure(text=t("carrier.calc_fuel"))
+        self.reverse_btn.configure(text=t("carrier.reverse"))
+        self.calc_btn.configure(text=t("carrier.calc"))
+        self.load_btn.configure(text=t("carrier.load"))
+        if not self._jumps and not self._busy:
+            self.status.configure(text=t("carrier.hint"))
+        for key, title_key, _width, anchor in COLUMNS:
+            self.tree.heading(key, text=t(title_key), anchor=anchor)
+
+    # ------------------------------------------------------------ actions
+    def _reverse(self) -> None:
+        src = (self.source.get() or "").strip()
+        dst = (self.dest.get() or "").strip()
+        self.source.delete(0, "end")
+        self.source.insert(0, dst)
+        self.dest.delete(0, "end")
+        self.dest.insert(0, src)
+        self._dest_touched = True
+
+    def _parse_float(self, entry: tk.Entry, default: float = 0.0) -> float:
+        text = (entry.get() or "").strip().replace(",", ".")
+        if not text:
+            return default
+        return float(text)
+
+    def _calc(self) -> None:
+        if self._busy:
+            return
+        if self.network_allowed is not None and not self.network_allowed():
+            self.status.configure(text=t("carrier.offline"), fg=self.colors["warn"])
+            return
+        source = (self.source.get() or "").strip()
+        dest = (self.dest.get() or "").strip()
+        if not source:
+            self.status.configure(text=t("carrier.need_source"), fg=self.colors["warn"])
+            return
+        if not dest:
+            self.status.configure(text=t("carrier.need_dest"), fg=self.colors["warn"])
+            return
+        try:
+            used = self._parse_float(self.used, 0.0)
+            fuel = self._parse_float(self.fuel, 1000.0)
+            cargo = self._parse_float(self.cargo_tritium, 0.0)
+        except ValueError:
+            self.status.configure(text=t("carrier.bad_number"), fg=self.colors["warn"])
+            return
+        self._busy = True
+        self.calc_btn.configure(state="disabled")
+        self.load_btn.configure(state="disabled")
+        self.status.configure(text=t("carrier.searching"), fg=self.colors["muted"])
+
+        def work() -> None:
+            error = None
+            result = None
+            try:
+                result = carrierroute.plot_carrier_route(
+                    source,
+                    dest,
+                    capacity_used=used,
+                    fuel_loaded=fuel,
+                    tritium_stored=cargo,
+                    calculate_starting_fuel=bool(self.calc_fuel_var.get()),
+                    progress=lambda state: self.frame.after(
+                        0, lambda s=state: self.status.configure(text=t("carrier.progress", state=s))
+                    ),
+                )
+            except Exception as exc:  # noqa: BLE001
+                error = str(exc)
+
+            def apply() -> None:
+                self._busy = False
+                self.calc_btn.configure(state="normal")
+                if result is None or not result.jumps:
+                    self._jumps = []
+                    self._fill_tree([])
+                    self.status.configure(
+                        text=t("carrier.error", error=error or t("carrier.empty")),
+                        fg=self.colors["warn"],
+                    )
+                    self.load_btn.configure(state="disabled")
+                    return
+                self._jumps = list(result.jumps)
+                self._fill_tree(self._jumps)
+                hops = len(self._jumps)
+                jumps = max(0, hops - 1)
+                fuel_total = result.total_fuel
+                restock = result.restock_stops
+                self.status.configure(
+                    text=t(
+                        "carrier.done",
+                        hops=hops,
+                        jumps=jumps,
+                        fuel=f"{fuel_total:,.0f}".replace(",", " "),
+                        restock=restock,
+                    ),
+                    fg=self.colors["ok"],
+                )
+                can_load = hops >= 2 and self.on_load_route is not None
+                self.load_btn.configure(state="normal" if can_load else "disabled")
+
+            self.frame.after(0, apply)
+
+        threading.Thread(target=work, name="edhud-carrier-route", daemon=True).start()
+
+    def _load(self) -> None:
+        if self.on_load_route is None or len(self._jumps) < 2:
+            return
+        route = carrierroute.route_from_carrier_result(
+            carrierroute.CarrierRouteResult(jumps=list(self._jumps), raw={})
+        )
+        count = self.on_load_route(route)
+        if count:
+            self.status.configure(text=t("carrier.loaded", n=count), fg=self.colors["ok"])
+
+    def _fill_tree(self, jumps: list[carrierroute.CarrierJump]) -> None:
+        self.tree.delete(*self.tree.get_children())
+        for index, jump in enumerate(jumps):
+            restock = "—"
+            if jump.must_restock or jump.restock_amount > 0:
+                restock = t("carrier.restock_yes", n=f"{jump.restock_amount:,.0f}".replace(",", " "))
+            notes = []
+            if jump.is_destination:
+                notes.append(t("carrier.note_dest"))
+            if jump.has_icy_ring:
+                notes.append(t("carrier.note_ice"))
+            tags = []
+            if jump.must_restock or jump.restock_amount > 0:
+                tags.append("restock")
+            elif jump.is_destination:
+                tags.append("dest")
+            self.tree.insert(
+                "",
+                "end",
+                values=(
+                    str(index),
+                    jump.name,
+                    f"{jump.distance:.1f}" if jump.distance else "—",
+                    f"{jump.fuel_used:.0f}" if jump.fuel_used else "—",
+                    f"{jump.fuel_in_tank:.0f}" if jump.fuel_in_tank else "—",
+                    restock,
+                    ", ".join(notes) if notes else "—",
+                ),
+                tags=tuple(tags),
+            )
+
+    def _on_double(self, _event=None) -> None:
+        item = self.tree.focus()
+        if not item:
+            return
+        values = self.tree.item(item, "values") or ()
+        if len(values) < 2:
+            return
+        name = str(values[1]).strip()
+        if name and self.on_copy_system is not None:
+            self.on_copy_system(name)

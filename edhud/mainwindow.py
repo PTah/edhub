@@ -585,10 +585,12 @@ class MainWindow:
         on_plot_to_carrier: Callable[[], None] | None = None,
         price_index=None,
         on_load_sphere_route: Callable[[list], int] | None = None,
+        on_load_carrier_route: Callable[[object], int] | None = None,
         extensions: list | None = None,
         system_store=None,
     ) -> None:
         self.on_load_sphere_route = on_load_sphere_route
+        self.on_load_carrier_route = on_load_carrier_route
         self.extensions = list(extensions or [])
         self._ext_frames: dict[str, object] = {}
         self.on_close = on_close
@@ -759,12 +761,14 @@ class MainWindow:
         self.tab_worth = ttk.Frame(nb, style="ED.TFrame", padding=0)
         self.tab_belts = ttk.Frame(nb, style="ED.TFrame", padding=8)
         self.tab_mining = ttk.Frame(nb, style="ED.TFrame", padding=0)
+        self.tab_carrier = ttk.Frame(nb, style="ED.TFrame", padding=0)
         nb.add(self.tab_route, text=t("win.tab_route"))
         nb.add(self.tab_sphere, text=t("win.tab_sphere"))
         nb.add(self.tab_bodies, text=t("win.tab_bodies"))
         nb.add(self.tab_worth, text=t("win.tab_worth"))
         nb.add(self.tab_belts, text=t("win.tab_belts"))
         nb.add(self.tab_mining, text=t("win.tab_mining"))
+        nb.add(self.tab_carrier, text=t("win.tab_carrier"))
         nb.select(self.tab_bodies)
 
         self.route_info = ttk.Label(self.tab_route, text=t("win.route_empty"), style="ED.TLabel")
@@ -776,12 +780,13 @@ class MainWindow:
         self._build_worth_tab()
         self._build_belts_tab()
         self._build_mining_tab()
+        self._build_carrier_tab()
         self._build_extension_tabs()
         self._bind_minerals_header_menu()
         self._refresh_belts_tab_title()
 
     def _build_extension_tabs(self) -> None:
-        """Вкладки локальных расширений (см. edhud/extensions.py) — после «Добычи»."""
+        """Вкладки локальных расширений (см. edhud/extensions.py) — после Carrier route."""
         for ext in self.extensions:
             frame = ttk.Frame(self.nb, style="ED.TFrame", padding=0)
             try:
@@ -820,6 +825,26 @@ class MainWindow:
             cfg=self.cfg,
         )
         self.worth_tab.frame.pack(fill="both", expand=True)
+
+    def _build_carrier_tab(self) -> None:
+        """Вкладка Carrier route: Spansh Fleet Carrier Router."""
+        from .carrierrouteui import CarrierRouteTab
+
+        def network_allowed() -> bool:
+            if self.cfg is None:
+                return True
+            return bool(getattr(self.cfg, "allow_network", True))
+
+        self.carrier_tab = CarrierRouteTab(
+            self.tab_carrier,
+            colors=COLORS,
+            ui_family=self._ui_family,
+            ui_size=self._ui_size,
+            on_load_route=self.on_load_carrier_route,
+            on_copy_system=self.on_copy_system,
+            network_allowed=network_allowed,
+        )
+        self.carrier_tab.frame.pack(fill="both", expand=True)
 
     def _build_mining_tab(self) -> None:
         """Вкладка «Добыча»: планетарные точки и кольца (см. edhud/miningui.py)."""
@@ -1764,8 +1789,12 @@ class MainWindow:
                 text=t("win.tab_belts_n", n=count) if count else t("win.tab_belts"),
             )
             self.nb.tab(self.tab_mining, text=t("win.tab_mining"))
+            self.nb.tab(self.tab_carrier, text=t("win.tab_carrier"))
         except tk.TclError:
             pass
+        tab = getattr(self, "carrier_tab", None)
+        if tab is not None:
+            tab.refresh_texts()
 
     def _refresh_sphere_headings(self) -> None:
         tree = getattr(self, "sphere_tree", None)
@@ -1849,10 +1878,15 @@ class MainWindow:
         if getattr(self, "lbl_carrier_hint", None) is not None:
             self.lbl_carrier_hint.configure(font=(self._ui_family, max(7, self._ui_size - 1)))
         self._paint_sphere()
+        tab = getattr(self, "carrier_tab", None)
+        if tab is not None:
+            tab.paint()
 
     def update_state(self, state: GameState) -> None:
         self._state = state
         self._apply_tab(state)
+        if getattr(self, "carrier_tab", None) is not None:
+            self.carrier_tab.set_state(state)
         if getattr(self, "mining_tab", None) is not None:
             self.mining_tab.set_state(state)
         if getattr(self, "worth_tab", None) is not None and self._shown_tab == "worth":
@@ -2011,6 +2045,13 @@ class MainWindow:
                 self.mining_tab.set_state(self._state)
                 self.mining_tab.on_show()
             return
+        if current == str(self.tab_carrier):
+            self._shown_tab = "carrier"
+            self._tab_view = "carrier"
+            if self._state is not None and getattr(self, "carrier_tab", None) is not None:
+                self.carrier_tab.set_state(self._state)
+                self.carrier_tab.on_show()
+            return
         ext = self._ext_frames.get(str(current))
         if ext is not None:
             self._shown_tab = "ext"
@@ -2038,11 +2079,11 @@ class MainWindow:
             tab.spansh_index = index
 
     def _sticky_manual_tab(self) -> str | None:
-        """Worth/Добыча/Пояса/Sphere: не уводить, пока нет гиперпрыжка.
+        """Worth/Добыча/Пояса/Sphere/Carrier: не уводить, пока нет гиперпрыжка.
 
         На зарядке/туннеле (``jumping_away``) sticky не вызывается — всегда Route.
         """
-        if self._shown_tab in ("mining", "belts", "worth", "sphere"):
+        if self._shown_tab in ("mining", "belts", "worth", "sphere", "carrier"):
             return self._shown_tab
         try:
             current = self.nb.select()
@@ -2053,6 +2094,7 @@ class MainWindow:
             (getattr(self, "tab_belts", None), "belts"),
             (getattr(self, "tab_worth", None), "worth"),
             (getattr(self, "tab_sphere", None), "sphere"),
+            (getattr(self, "tab_carrier", None), "carrier"),
         )
         for frame, name in mapping:
             if frame is not None and current == str(frame):
@@ -2063,8 +2105,8 @@ class MainWindow:
     def _apply_tab(self, state: GameState) -> None:
         """Прыжок → Route; прибытие → Bodies.
 
-        Ручной выбор Worth/Добыча/Пояса/Sphere держится в той же системе, пока
-        нет гиперпрыжка. Раньше ``view_tab == route`` всегда тащил на Route —
+        Ручной выбор Worth/Добыча/Пояса/Sphere/Carrier держится в той же системе,
+        пока нет гиперпрыжка. Раньше ``view_tab == route`` всегда тащил на Route —
         после прокладки маршрута нельзя было вернуться на Worth.
         """
         tab = state.view_tab if state.view_tab in ("route", "bodies") else "bodies"
