@@ -151,7 +151,7 @@ class CarrierRouteTab:
         self.cargo_tritium.insert(0, "0")
         self.cargo_tritium.pack(side="left", padx=(6, 10))
 
-        self.calc_fuel_var = tk.BooleanVar(value=False)
+        self.calc_fuel_var = tk.BooleanVar(value=True)
         self.calc_fuel = tk.Checkbutton(
             row2,
             text=t("carrier.calc_fuel"),
@@ -341,6 +341,15 @@ class CarrierRouteTab:
             return default
         return float(text)
 
+    def _set_progress(self, state: str) -> None:
+        known = {
+            "resolve": t("carrier.state_resolve"),
+            "queued": t("carrier.state_queued"),
+            "ok": t("carrier.state_ok"),
+        }
+        text = known.get(state, t("carrier.progress", state=state))
+        self.status.configure(text=text, fg=self.colors["muted"])
+
     def _calc(self) -> None:
         if self._busy:
             return
@@ -362,6 +371,12 @@ class CarrierRouteTab:
         except ValueError:
             self.status.configure(text=t("carrier.bad_number"), fg=self.colors["warn"])
             return
+        if fuel > carrierroute.MAX_FUEL_TANK:
+            self.status.configure(
+                text=t("carrier.fuel_cap", max=f"{carrierroute.MAX_FUEL_TANK:g}"),
+                fg=self.colors["warn"],
+            )
+            return
         self._busy = True
         self.calc_btn.configure(state="disabled")
         self.load_btn.configure(state="disabled")
@@ -379,7 +394,7 @@ class CarrierRouteTab:
                     tritium_stored=cargo,
                     calculate_starting_fuel=bool(self.calc_fuel_var.get()),
                     progress=lambda state: self.frame.after(
-                        0, lambda s=state: self.status.configure(text=t("carrier.progress", state=s))
+                        0, lambda s=state: self._set_progress(s)
                     ),
                 )
             except Exception as exc:  # noqa: BLE001

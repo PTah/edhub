@@ -2,6 +2,9 @@
 
 POST https://spansh.co.uk/api/fleetcarrier/route → job → GET /api/results/<job>.
 Ответ: result.jumps[] с name/distance/fuel_used/must_restock и т.п.
+
+Как на сайте Spansh: в `source`/`destinations` лучше слать id64 (systemParameter),
+бак трития не больше 1000 т, типы носителя fleet/squadron задают mass/capacity.
 """
 from __future__ import annotations
 
@@ -17,8 +20,16 @@ from .route import Route, RouteHop
 
 API = "https://spansh.co.uk/api/fleetcarrier/route"
 RESULTS = "https://spansh.co.uk/api/results/"
+SYSTEMS = "https://spansh.co.uk/api/systems"
 USER_AGENT = "EDHUD/1.0 (+local overlay, python-urllib)"
-DEFAULT_CAPACITY = 25000
+
+# как carrierStats на spansh.co.uk/fleet-carrier
+CARRIER_STATS = {
+    "fleet": {"mass": 25000, "capacity": 25000},
+    "squadron": {"mass": 15000, "capacity": 60000},
+}
+DEFAULT_CAPACITY = CARRIER_STATS["fleet"]["capacity"]
+MAX_FUEL_TANK = 1000.0
 
 
 @dataclass
@@ -79,27 +90,108 @@ class CarrierRouteResult:
         return sum(1 for jump in self.jumps if jump.must_restock or jump.restock_amount > 0)
 
 
+def _json_body(raw: bytes | str) -> dict | list:
+    text = raw.decode() if isinstance(raw, (bytes, bytearray)) else str(raw)
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return {}
+    if isinstance(data, (dict, list)):
+        return data
+    return {}
+
+
+def _error_message(data: dict | list, fallback: str) -> str:
+    if not isinstance(data, dict):
+        return fallback
+    reason = (data.get("reason") or data.get("error") or "").strip()
+    return reason or fallback
+
+
+class SpanshHTTPError(RuntimeError):
+    """Ответ Spansh с кодом ошибки и уже разобранным JSON."""
+
+    def __init__(self, code: int, payload: dict | list) -> None:
+        self.code = int(code)
+        self.payload = payload if isinstance(payload, dict) else {}
+        super().__init__(_error_message(self.payload, f"HTTP {code}"))
+
+
+def _request(url: str, *, data: bytes | None = None, timeout: float) -> tuple[int, dict | list]:
+    request = urllib.request.Request(url, data=data, headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return int(response.status), _json_body(response.read())
+    except urllib.error.HTTPError as exc:
+        body = _json_body(exc.read())
+        # 202 у Spansh = job ещё считается
+        if int(exc.code) == 202:
+            return 202, body if isinstance(body, dict) else {}
+        raise SpanshHTTPError(int(exc.code), body) from exc
+
+
 def _post(url: str, payload: dict, timeout: float) -> tuple[int, dict]:
     data = urllib.parse.urlencode(payload).encode()
-    request = urllib.request.Request(url, data=data, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        body = json.loads(response.read().decode())
-        return int(response.status), body
+    status, body = _request(url, data=data, timeout=timeout)
+    return status, body if isinstance(body, dict) else {}
 
 
-def _get(url: str, timeout: float) -> tuple[int, dict]:
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        body = json.loads(response.read().decode())
-        return int(response.status), body
+def _get(url: str, timeout: float) -> tuple[int, dict | list]:
+    return _request(url, timeout=timeout)
 
 
-def _destinations_text(destinations: str | list[str]) -> str:
+def _destinations_list(destinations: str | list[str]) -> list[str]:
     if isinstance(destinations, str):
         parts = [part.strip() for part in destinations.replace(";", ",").replace("\n", ",").split(",")]
     else:
         parts = [str(part).strip() for part in destinations]
-    return ",".join(part for part in parts if part)
+    return [part for part in parts if part]
+
+
+def _destinations_text(destinations: str | list[str]) -> str:
+    return ",".join(_destinations_list(destinations))
+
+
+def lookup_system_id(name_or_id: str, timeout: float = 15.0) -> str:
+    """Как Spansh systemParameter: предпочитаем id64, иначе исходную строку."""
+    text = (name_or_id or "").strip()
+    if not text:
+        return text
+    if text.isdigit():
+        return text
+    url = SYSTEMS + "?" + urllib.parse.urlencode({"q": text})
+    try:
+        _status, data = _get(url, timeout=timeout)
+    except (urllib.error.URLError, TimeoutError, SpanshHTTPError):
+        return text
+    # /api/systems часто отдаёт голый JSON-массив имён
+    rows = data if isinstance(data, list) else []
+    if not rows and isinstance(data, dict):
+        rows = data.get("systems") or data.get("results") or []
+    if not isinstance(rows, list):
+        return text
+    needle = text.casefold()
+    for row in rows:
+        if isinstance(row, str):
+            if row.casefold() == needle:
+                # только имя — дополнительного id в этом ответе нет
+                return row
+            continue
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("name") or "")
+        if name.casefold() != needle:
+            continue
+        id64 = row.get("id64")
+        if id64 is not None:
+            return str(id64)
+        return name or text
+    # точного совпадения нет — если единственный кандидат, берём его id64
+    if len(rows) == 1 and isinstance(rows[0], dict) and rows[0].get("id64") is not None:
+        return str(rows[0]["id64"])
+    if len(rows) == 1 and isinstance(rows[0], str):
+        return rows[0]
+    return text
 
 
 def parse_carrier_result(result: dict) -> CarrierRouteResult:
@@ -137,42 +229,64 @@ def plot_carrier_route(
     source: str,
     destinations: str | list[str],
     *,
-    capacity: float = DEFAULT_CAPACITY,
+    carrier_type: str = "fleet",
+    capacity: float | None = None,
     mass: float | None = None,
     capacity_used: float = 0.0,
     fuel_loaded: float = 1000.0,
     tritium_stored: float = 0.0,
-    calculate_starting_fuel: bool = False,
+    calculate_starting_fuel: bool = True,
     timeout: float = 300.0,
-    poll: float = 2.0,
+    poll: float = 1.5,
     progress: Callable[[str], None] | None = None,
 ) -> CarrierRouteResult:
     """Строит маршрут носителя source → destinations. RuntimeError при неудаче."""
     start = (source or "").strip()
-    dest = _destinations_text(destinations)
+    dests = _destinations_list(destinations)
     if not start:
         raise RuntimeError("не указана система старта")
-    if not dest:
+    if not dests:
         raise RuntimeError("не указана система назначения")
+    kind = (carrier_type or "fleet").strip().lower()
+    if kind not in CARRIER_STATS:
+        kind = "fleet"
+    stats = CARRIER_STATS[kind]
+    cap = float(stats["capacity"] if capacity is None else capacity)
+    m = float(stats["mass"] if mass is None else mass)
+    fuel = float(fuel_loaded)
+    if fuel > MAX_FUEL_TANK + 1e-6:
+        raise RuntimeError(f"бак трития максимум {MAX_FUEL_TANK:g} т (сейчас {fuel:g})")
+    if fuel < 0:
+        fuel = 0.0
+
+    if progress:
+        progress("resolve")
+    start_id = lookup_system_id(start)
+    dest_ids = [lookup_system_id(name) for name in dests]
+
     payload = {
-        "source": start,
-        "destinations": dest,
-        "capacity": f"{float(capacity):g}",
-        "mass": f"{float(mass if mass is not None else capacity):g}",
+        "source": start_id,
+        "destinations": ",".join(dest_ids),
+        "capacity": f"{cap:g}",
+        "mass": f"{m:g}",
         "capacity_used": f"{float(capacity_used):g}",
         "calculate_starting_fuel": "1" if calculate_starting_fuel else "0",
-        "fuel_loaded": f"{float(fuel_loaded):g}",
+        "fuel_loaded": f"{fuel:g}",
         "tritium_stored": f"{float(tritium_stored):g}",
     }
     try:
-        status, reply = _post(API, payload, timeout=30)
+        _status, reply = _post(API, payload, timeout=30)
+    except SpanshHTTPError as exc:
+        raise RuntimeError(f"spansh: {exc}") from exc
     except (urllib.error.URLError, TimeoutError) as exc:
         raise RuntimeError(f"spansh недоступен: {exc}") from exc
+    if reply.get("status") == "error" or reply.get("error"):
+        raise RuntimeError(f"spansh: {_error_message(reply, 'маршрут не построен')}")
     job = reply.get("job")
     if not job:
         raise RuntimeError(f"spansh: неожиданный ответ {reply}")
     if progress:
-        progress("queued")
+        progress(str(reply.get("status") or "queued"))
 
     deadline = time.time() + timeout
     last_state = ""
@@ -180,17 +294,26 @@ def plot_carrier_route(
         time.sleep(poll)
         try:
             status, data = _get(RESULTS + str(job), timeout=30)
+        except SpanshHTTPError as exc:
+            # провал маршрута у Spansh часто приходит как HTTP 500 + JSON reason
+            raise RuntimeError(f"spansh: {exc}") from exc
         except (urllib.error.URLError, TimeoutError):
             continue
         state = str(data.get("state") or data.get("status") or "")
         if state and state != last_state and progress:
             progress(state)
             last_state = state
+        if status == 202 or state in ("queued", "started", "working", "pending"):
+            continue
         result = data.get("result")
         if isinstance(result, dict) and result.get("jumps"):
             parsed = parse_carrier_result(result)
             if parsed.jumps:
                 return parsed
-        if state in ("failed", "error") or status >= 400 and status != 202:
-            raise RuntimeError(f"spansh: маршрут не построен ({data.get('error') or state or status})")
+        if state in ("failed", "error") or (
+            state == "ok" and not (isinstance(result, dict) and result.get("jumps"))
+        ):
+            raise RuntimeError(f"spansh: {_error_message(data, 'маршрут не построен')}")
+        if status >= 400:
+            raise RuntimeError(f"spansh: {_error_message(data, f'HTTP {status}')}")
     raise RuntimeError("spansh: время ожидания маршрута носителя истекло")

@@ -87,6 +87,27 @@ class CarrierRouteParseTests(unittest.TestCase):
             "A,B,C,D",
         )
 
+    def test_spansh_http_error_exposes_reason(self) -> None:
+        err = carrierroute.SpanshHTTPError(
+            500,
+            {
+                "error": "Unable to find route",
+                "reason": "Could not resolve source Kyloalz ML-B c2-64",
+            },
+        )
+        self.assertIn("Could not resolve source", str(err))
+        self.assertEqual(err.code, 500)
+
+    def test_fuel_over_tank_rejected(self) -> None:
+        with self.assertRaises(RuntimeError) as raised:
+            carrierroute.plot_carrier_route(
+                "Sol",
+                "Alpha Centauri",
+                fuel_loaded=5000,
+                calculate_starting_fuel=False,
+            )
+        self.assertIn("1000", str(raised.exception))
+
 
 class CarrierRouteTabTests(unittest.TestCase):
     def setUp(self) -> None:
