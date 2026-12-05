@@ -133,8 +133,24 @@ class CarrierJumpSafetyTests(unittest.TestCase):
         legs = [round(jump.distance, 1) for jump in result.jumps[1:] if jump.distance > 50]
         self.assertGreaterEqual(len(legs), 5)
         self.assertGreater(len(set(legs)), 3, f"слишком одинаковые плечи: {legs[:12]}")
-        # после правки должны появляться прыжки заметно длиннее старого потолка 474
-        self.assertTrue(any(leg > 480 for leg in legs), legs[:12])
+        # тянем к лимиту носителя: есть плечи ≈499 и медиана не около старых 467
+        self.assertTrue(any(leg >= 490 for leg in legs), legs[:12])
+        long_legs = [leg for leg in legs if leg > 200]
+        median = sorted(long_legs)[len(long_legs) // 2]
+        self.assertGreaterEqual(median, 470.0, f"слишком короткие плечи: {legs[:15]}")
+
+    def test_pick_longest_safe_hop_prefers_near_limit(self) -> None:
+        """Среди безопасных кандидатов выбирается самый длинный прыжок."""
+        prev = carrierplot._Node("Start", (0.0, 0.0, 0.0), exact=True)
+        end = carrierplot._Node("End", (2000.0, 0.0, 0.0), exact=True)
+        short = carrierplot._Node("Short", (467.0, 0.0, 0.0), exact=True)
+        long = carrierplot._Node("Long", (498.0, 0.0, 0.0), exact=True)
+        scored = [
+            ((-467.0, 1533.0, 0.0, 0.0), short),
+            ((-498.0, 1502.0, 0.0, 0.0), long),
+        ]
+        picked = carrierplot._pick_longest_safe_hop(prev, end, scored, remaining=2000.0)
+        self.assertIs(picked, long)
 
     def test_never_plans_exactly_500(self) -> None:
         """«Ровно 500.0» в игре отказывает — планируем чуть короче."""

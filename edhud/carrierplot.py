@@ -1,10 +1,11 @@
 """Локальный маршрут флотоносца: procgen / боксели, без Spansh.
 
-Прыжок носителя ≤ 500 ly. Промежуточные точки — реальные процедурные
-системы (ED-Procgen_ID64-XYZ): имя можно вставить в карту галактики.
-Координаты — **точные** из EDSM (`syspos`, кэш на диске), а не расчётные:
-placement внутри бокселя в части систем ошибается на десятки ly, и тогда
-«499.7 ly» в игре оказывается 507 ly. Тритий — ``carrier.jump_tritium_cost``.
+Прыжок носителя ≤ 500 ly; промежуточные точки тянем к ≈499 ly (как Spansh),
+но только если худший угол бокселя всё ещё ≤ 499. Предпочитаем мелкие
+mass-code (0–1): меньше неопределённость → длиннее безопасное плечо.
+
+Координаты — точные из кэша/EDSM при наличии; иначе расчёт по id64.
+Тритий — ``carrier.jump_tritium_cost``.
 """
 from __future__ import annotations
 
@@ -24,8 +25,11 @@ SAFE_JUMP_LY = MAX_JUMP_LY - 1.0
 # по mass code обоих концов плеча: позиция может съехать, и прыжок не пройдёт.
 PROCGEN_ERROR_BY_MC = {0: 12.0, 1: 25.0, 2: 50.0, 3: 100.0, 4: 150.0}
 PROCGEN_ERROR_MAX = 200.0
-# сколько лучших кандидатов проверяем по точным координатам за один шаг
-CANDIDATE_CHECKS = 14
+# сколько лучших кандидатов уточняем по кэшу/EDSM за один шаг
+CANDIDATE_CHECKS = 24
+# только мелкие боксели на промежуточных: иначе `_can_jump` режет плечо до ~450 ly
+PREFERRED_MASS_CODES = (0, 1)
+FALLBACK_MASS_CODES = (0, 1, 2)
 _GALAXY_ORIGIN = (49985.0, 40985.0, 24105.0)
 
 # рукописные/permit-системы: имя → (x,y,z[, id64])
@@ -136,11 +140,11 @@ def resolve_system(
 def _candidate_systems(
     target: tuple[float, float, float],
     *,
-    mass_codes: tuple[int, ...] = (2, 3, 1, 4),
+    mass_codes: tuple[int, ...] = PREFERRED_MASS_CODES,
     ring: int = 2,
-    max_serial: int = 16,
+    max_serial: int = 20,
 ) -> list[_Node]:
-    """Процедурные системы вокруг точки (несколько mass-code и соседних бокселей)."""
+    """Процедурные системы вокруг точки (сначала мелкие боксели — точнее прыжок)."""
     found: list[_Node] = []
     seen: set[int] = set()
     for mc in mass_codes:
@@ -285,6 +289,95 @@ def _verified(nodes: list[_Node], *, use_edsm: bool, timeout: float = 12.0) -> N
         node.exact = True
 
 
+def _hop_step_targets(remaining: float) -> list[float]:
+    """Целевые длины плеча: сначала почти 499 ly, потом чуть короче."""
+    cap = min(SAFE_JUMP_LY - 0.25, max(0.0, remaining - 0.5))
+    if cap < 5.0:
+        return []
+    steps: list[float] = []
+    for cut in (0.0, 10.0, 25.0, 45.0):
+        value = cap - cut
+        if value < 120.0:
+            break
+        steps.append(value)
+    return steps or [cap]
+
+
+def _collect_hop_candidates(
+    prev: _Node,
+    end: _Node,
+    used: set[str],
+    *,
+    remaining: float,
+) -> list[tuple[tuple, _Node]]:
+    """Кандидаты вокруг нескольких идеальных точек на луче к финишу."""
+    ux = (end.pos[0] - prev.pos[0]) / remaining
+    uy = (end.pos[1] - prev.pos[1]) / remaining
+    uz = (end.pos[2] - prev.pos[2]) / remaining
+    scored: list[tuple[tuple, _Node]] = []
+    seen: set[str] = set()
+
+    def _absorb(step: float, *, mass_codes: tuple[int, ...], ring: int, serial: int) -> None:
+        ideal = (prev.pos[0] + ux * step, prev.pos[1] + uy * step, prev.pos[2] + uz * step)
+        for cand in _candidate_systems(ideal, mass_codes=mass_codes, ring=ring, max_serial=serial):
+            key = cand.name.casefold()
+            if key in used or key == prev.name.casefold() or key in seen:
+                continue
+            hop = math.dist(prev.pos, cand.pos)
+            if hop < 5.0 or hop > SAFE_JUMP_LY + 1e-6:
+                continue
+            left = math.dist(cand.pos, end.pos)
+            if left >= remaining - 0.5:
+                continue
+            seen.add(key)
+            # mc в tie-break: мелкий боксель → следующий прыжок тоже сможет быть длинным
+            mc = 9 if cand.mass_code is None else int(cand.mass_code)
+            scored.append(((-hop, mc, left, abs(hop - step), math.dist(cand.pos, ideal)), cand))
+
+    steps = _hop_step_targets(remaining)
+    for index, step in enumerate(steps):
+        ring = 2 if index < 2 else 1
+        _absorb(step, mass_codes=PREFERRED_MASS_CODES, ring=ring, serial=18)
+    # мало длинных кандидатов — подмешиваем mc=2
+    longish = sum(1 for _score, cand in scored if math.dist(prev.pos, cand.pos) >= 480.0)
+    if longish < 6 and steps:
+        _absorb(steps[0], mass_codes=FALLBACK_MASS_CODES, ring=2, serial=12)
+    scored.sort(key=lambda item: item[0])
+    return scored
+
+
+def _pick_longest_safe_hop(
+    prev: _Node,
+    end: _Node,
+    scored: list[tuple[tuple, _Node]],
+    *,
+    remaining: float,
+) -> _Node | None:
+    """Среди кандидатов с безопасным бокселем — самый длинный прыжок."""
+    safe: list[tuple[tuple, _Node]] = []
+    fallback: list[tuple[tuple, _Node]] = []
+    for _score, cand in scored:
+        hop = math.dist(prev.pos, cand.pos)
+        left = math.dist(cand.pos, end.pos)
+        if left >= remaining - 0.5:
+            continue
+        if hop < 5.0 or hop > SAFE_JUMP_LY + 1e-6:
+            continue
+        mc = 9 if cand.mass_code is None else int(cand.mass_code)
+        key = (-hop, 0.0 if cand.exact else 1.0, mc, left, abs(hop - SAFE_JUMP_LY))
+        if _can_jump(prev, cand):
+            safe.append((key, cand))
+        else:
+            fallback.append((key, cand))
+    if safe:
+        safe.sort(key=lambda item: item[0])
+        return safe[0][1]
+    if fallback:
+        fallback.sort(key=lambda item: item[0])
+        return fallback[0][1]
+    return None
+
+
 def _find_hop(
     prev: _Node,
     end: _Node,
@@ -292,60 +385,30 @@ def _find_hop(
     *,
     use_edsm: bool = False,
 ) -> _Node:
-    """Следующая точка: как можно ближе к 500 ly от prev и ближе к финишу.
+    """Следующая точка: максимально длинный безопасный прыжок (цель ≈ 499 ly).
 
-    Кандидаты считаются по id64, то есть приблизительно. Поэтому берём широкий
-    список и проверяем лучших по точным координатам (журнал/кэш/EDSM), а не
-    режем прыжок «на всякий случай»: цель — ровно тот максимум, что даёт игра.
+    Как Spansh: тянем плечо к лимиту носителя. Кандидаты — procgen; отсев по
+    бокселю (`_can_jump`). Точные координаты (кэш/EDSM) снимают запас и позволяют
+    брать прыжки ближе к SAFE_JUMP_LY.
     """
     remaining = math.dist(prev.pos, end.pos)
     if _can_jump(prev, end):
         return end
 
-    # цель — почти 500 ly, отсев по бокселю (`_can_jump`) отрежет опасные
-    step = min(SAFE_JUMP_LY - 0.5, remaining)
-    ux = (end.pos[0] - prev.pos[0]) / remaining
-    uy = (end.pos[1] - prev.pos[1]) / remaining
-    uz = (end.pos[2] - prev.pos[2]) / remaining
-    ideal = (prev.pos[0] + ux * step, prev.pos[1] + uy * step, prev.pos[2] + uz * step)
-
-    scored: list[tuple[tuple[float, float, float], _Node]] = []
-    for cand in _candidate_systems(ideal):
-        key = cand.name.casefold()
-        if key in used or key == prev.name.casefold():
-            continue
-        hop = math.dist(prev.pos, cand.pos)
-        if hop < 5.0 or hop > MAX_JUMP_LY + 1e-6:
-            continue
-        left = math.dist(cand.pos, end.pos)
-        if left >= remaining - 0.5:
-            continue
-        # ближе к цели, дальше от prev — короткий маршрут; идеальная точка как tie-break
-        scored.append(((left, -hop, math.dist(cand.pos, ideal)), cand))
+    scored = _collect_hop_candidates(prev, end, used, remaining=remaining)
     if not scored:
         raise RuntimeError(
             f"не нашли промежуточную систему от «{prev.name}» к «{end.name}» "
             f"(осталось {remaining:.0f} ly)"
         )
-    scored.sort(key=lambda item: item[0])
 
-    # уточняем лучших по базе: точные координаты убирают запас целиком
+    # уточняем лучших: после этого пересобираем рейтинг по фактической длине
     best = [cand for _score, cand in scored[:CANDIDATE_CHECKS]]
     _verified(best, use_edsm=use_edsm)
 
-    # 1) безопасный по бокселю кандидат (худший угол ≤ 499 ly)
-    fallback: _Node | None = None
-    for _score, cand in scored:
-        if math.dist(cand.pos, end.pos) >= remaining - 0.5:
-            continue
-        if _can_jump(prev, cand):
-            return cand
-        hop = math.dist(prev.pos, cand.pos)
-        if fallback is None and hop <= SAFE_JUMP_LY + 1e-6:
-            fallback = cand
-    # 2) в запасе никого — берём самый длинный номинально безопасный
-    if fallback is not None:
-        return fallback
+    picked = _pick_longest_safe_hop(prev, end, scored, remaining=remaining)
+    if picked is not None:
+        return picked
     for _score, cand in scored:
         if math.dist(cand.pos, end.pos) < remaining - 0.5:
             return cand
