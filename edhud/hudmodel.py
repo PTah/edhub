@@ -805,18 +805,29 @@ def _has_bio(body: Body) -> bool:
     return bool(body.bio_signals or body.genuses or body.organisms)
 
 
-def _destination_bio_body(state: GameState, own: dict[int, Body]) -> Body | None:
-    """Лок именно био-планеты. Лок звезды (Body 0) / системы → None → сводка всех био."""
-    status = state.status
-    body_id = status.destination_body
+def _destination_lock_body(state: GameState) -> Body | None:
+    """Залоченная планета (любая), не звезда и не «лок системы» (Body 0)."""
+    body_id = state.status.destination_body
     if body_id is None or body_id == 0:
         return None
-    body = own.get(body_id)
+    try:
+        body_id = int(body_id)
+    except (TypeError, ValueError):
+        return None
+    body = state.system.bodies.get(body_id)
     if body is None:
         return None
     if body.is_star or body.star_type:
         return None
     return body
+
+
+def _destination_bio_body(state: GameState, own: dict[int, Body]) -> Body | None:
+    """Лок именно био-планеты. Лок звезды (Body 0) / системы → None → сводка всех био."""
+    locked = _destination_lock_body(state)
+    if locked is None:
+        return None
+    return own.get(locked.body_id)
 
 
 def _hard_on_body(state: GameState) -> bool:
@@ -1161,15 +1172,23 @@ def build_bio_board(state: GameState) -> BioBoard | None:
 
     На прыжке в другую систему окно закрывается и снова появляется после FSS,
     если в новой системе есть биология.
+
+    Сводка «био в системе» — только без лока планеты. Залочили планету с био —
+    её карточка; залочили планету без био — панель скрыта (не чужие сигналы).
     """
     if state.bio_panel_suppressed():
         return None
     focus = _focus_bio_body(state)
+    force = getattr(state, "bio_force_system", False)
+    star_lock = state.status.destination_body == 0
     # на поверхности без био — сводку системы не показываем (лок звезды / force — исключение)
     if focus is None and _hard_on_body(state):
-        force = getattr(state, "bio_force_system", False)
-        star_lock = state.status.destination_body == 0
         if not force and not star_lock:
+            return None
+    # залочена планета без биологии — не подменяем карточку сводкой системы
+    if focus is None and not force and not star_lock:
+        locked = _destination_lock_body(state)
+        if locked is not None and not _has_bio(locked):
             return None
     bodies = _own_bio_bodies(state)
     if not bodies and focus is None:

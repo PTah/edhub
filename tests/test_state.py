@@ -2876,6 +2876,51 @@ class BioBoardTests(unittest.TestCase):
         state.status.body_name = "Test 7"
         self.assertIsNone(hudmodel.build_bio_board(state))
 
+    def test_lock_planet_without_bio_hides_system_bio(self):
+        """Залочили планету без био — левый дашборд не показывает чужие биосигналы."""
+        state = GameState()
+        self._icy(state, 1, 4)
+        second = self._icy(state, 2, 2)
+        second.name = "Test 2"
+        bare = Body(
+            body_id=7,
+            name="Test 7",
+            planet_class="Rocky body",
+            landable=True,
+            bio_signals=0,
+            signals_known=True,
+            signals_local=True,
+        )
+        state.system.bodies[7] = bare
+
+        # без лока — сводка всех био
+        board = hudmodel.build_bio_board(state)
+        self.assertIsNotNone(board)
+        assert board is not None
+        self.assertEqual(board.title, "биосигналы ×6")
+
+        # лок бесплодной планеты — панель скрыта
+        state.apply_status(
+            {
+                "Flags": 0,
+                "Destination": {"System": 1, "Body": 7, "Name": "Test 7"},
+            }
+        )
+        self.assertIsNone(hudmodel.build_bio_board(state))
+
+        # лок био-планеты — её карточка
+        state.apply_status(
+            {
+                "Flags": 0,
+                "Destination": {"System": 1, "Body": 1, "Name": "Test 1"},
+            }
+        )
+        board = hudmodel.build_bio_board(state)
+        self.assertIsNotNone(board)
+        assert board is not None
+        self.assertTrue(board.title.startswith("1 · био ×4"), board.title)
+        self.assertNotIn("Test 2", "\n".join(board.plain()))
+
     def test_signal_price_is_per_signal_not_per_body(self):
         """В сводке цена стоит у каждого сигнала, итог планеты — под ними."""
         state = GameState()
