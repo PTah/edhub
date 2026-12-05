@@ -751,7 +751,7 @@ class MiningTab:
         ]
         metrics = getattr(self._state, "mining", None)
         if metrics is not None:
-            stats_text = metrics.hud_text()
+            stats_text = metrics.session_text(self.price_index)
             if stats_text:
                 parts.append(stats_text)
         hint = self._ring_hint_text()

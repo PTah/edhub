@@ -1,21 +1,24 @@
 # Created by nc.ai 1.2.15 on Papasha 2026-11-15 17:00:23
-"""Счётчики добычи за сессию: качество камня, выработка, трюм.
+"""Счётчики добычи за сессию: качество камня, выработка, трюм, залежи Rhino.
 
-Три потока журнала:
-* `ProspectedAsteroid` — состав конкретного астероида (`Materials[].Proportion` в %);
-* `MiningRefined` — один очищенный материал = 1 т в трюм;
-* `Cargo` / `MarketSell` — что лежит в трюме и что продано.
+Потоки журнала:
+* `ProspectedAsteroid` — состав астероида (`Materials[].Proportion` в %);
+* `MiningRefined` — 1 т в трюм; в SRV с lat/lon → точка залежи (как идея
+  StratumScan, но без OCR: товар узнаём только после копки);
+* `Cargo` / `MarketSell` — трюм и продажи.
 
-Отсюда получаются «процент целевого минерала в камне», среднее по сессии,
-лучший камень, тонны в час и оценка партии — то, что показывает верхний HUD и
-вкладка «Добыча». Формулы подсмотрены в EDMC Mining Analytics и Mining Analyser.
+Формулы кольцевой добычи — из EDMC Mining Analytics / Mining Analyser.
 """
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
 
 from . import mining
+
+# Соседние MiningRefined одного ресурса на одном теле склеиваются в одну залежь.
+DEPOSIT_MERGE_M = 200.0
 
 
 @dataclass
@@ -30,6 +33,21 @@ class Rock:
     materials: dict[str, float] = field(default_factory=dict)
     ts: float = 0.0
     body: str = ""
+
+
+@dataclass
+class SurfaceDeposit:
+    """Залежь на поверхности: ресурс + координаты из Status при MiningRefined в SRV."""
+
+    system: str
+    body: str
+    resource: str
+    lat: float
+    lon: float
+    tons: int = 1
+    body_id: int | None = None
+    radius_m: float = 0.0
+    ts: float = 0.0
 
 
 class MiningMetrics:
@@ -56,18 +74,20 @@ class MiningMetrics:
         self.cargo_items: dict[str, int] = {}
         self.sold: dict[str, int] = {}  # MarketSell по минералам
         self.sold_cr: int = 0
+        self.deposits: list[SurfaceDeposit] = []
+        self.surface_tons: int = 0  # тонны с поверхности (SRV / Rhino)
         self.started: float = 0.0
         self.last_event_ts: float = 0.0
 
     # --------------------------------------------------------------- приём
-    def apply(self, event: dict, now: float | None = None) -> bool:
+    def apply(self, event: dict, now: float | None = None, *, surface: dict | None = None) -> bool:
         """Разобрать событие журнала. True — что-то поменялось для HUD."""
         name = str(event.get("event") or "")
         now = now or time.time()
         if name == "ProspectedAsteroid":
             return self._on_prospected(event, now)
         if name == "MiningRefined":
-            return self._on_refined(event, now)
+            return self._on_refined(event, now, surface=surface)
         if name == "Cargo":
             return self._on_cargo(event, now)
         if name == "MarketSell":
@@ -132,11 +152,66 @@ class MiningMetrics:
         self.last_event_ts = now
         return True
 
-    def _on_refined(self, event: dict, now: float) -> bool:
+    def _on_refined(self, event: dict, now: float, *, surface: dict | None = None) -> bool:
         label = _material_name(event) or "?"
         self.refined[label] = self.refined.get(label, 0) + 1
+        if surface:
+            self._note_surface_deposit(label, surface, now)
         self.last_event_ts = now
         return True
+
+    def _note_surface_deposit(self, resource: str, surface: dict, now: float) -> None:
+        """Привязать тонну к залежи по lat/lon (склейка в радиусе DEPOSIT_MERGE_M)."""
+        try:
+            lat = float(surface["lat"])
+            lon = float(surface["lon"])
+        except (KeyError, TypeError, ValueError):
+            return
+        try:
+            radius = float(surface.get("radius") or 0.0)
+        except (TypeError, ValueError):
+            radius = 0.0
+        system = str(surface.get("system") or "").strip()
+        body = str(surface.get("body") or "").strip()
+        body_id = surface.get("body_id")
+        try:
+            body_id_int = int(body_id) if body_id is not None else None
+        except (TypeError, ValueError):
+            body_id_int = None
+
+        self.surface_tons += 1
+        for deposit in self.deposits:
+            if deposit.resource.casefold() != resource.casefold():
+                continue
+            if body_id_int is not None and deposit.body_id is not None and body_id_int != deposit.body_id:
+                continue
+            if body and deposit.body and body.casefold() != deposit.body.casefold():
+                continue
+            R = radius or deposit.radius_m or 6_371_000.0
+            if surface_distance_m(deposit.lat, deposit.lon, lat, lon, R) <= DEPOSIT_MERGE_M:
+                deposit.tons += 1
+                deposit.ts = now
+                # уточняем центр средним (достаточно для сессии)
+                n = deposit.tons
+                deposit.lat = deposit.lat + (lat - deposit.lat) / n
+                deposit.lon = deposit.lon + (lon - deposit.lon) / n
+                if radius > 0:
+                    deposit.radius_m = radius
+                return
+
+        self.deposits.append(
+            SurfaceDeposit(
+                system=system,
+                body=body,
+                resource=resource,
+                lat=lat,
+                lon=lon,
+                tons=1,
+                body_id=body_id_int,
+                radius_m=radius,
+                ts=now,
+            )
+        )
 
     def _on_cargo(self, event: dict, now: float) -> bool:
         try:
@@ -200,16 +275,42 @@ class MiningMetrics:
         """Сколько стоит трюм (по живому индексу цен, иначе по средним)."""
         return _hold_value(self.cargo_items or {name: count for name, count in self.refined.items()}, price_index)
 
-    def has_data(self) -> bool:
-        return bool(self.prospected or self.refined_total or self.cargo)
+    def surface_hold(self) -> dict[str, int]:
+        """Тонны по ресурсам с залежей поверхности."""
+        hold: dict[str, int] = {}
+        for deposit in self.deposits:
+            hold[deposit.resource] = hold.get(deposit.resource, 0) + int(deposit.tons)
+        return hold
 
-    def hud_text(self, now: float | None = None) -> str:
-        """Строка для верхнего HUD: «Alexandrite 32% · avg 28% · 12 rocks · 45 t/h»."""
+    def surface_value(self, price_index=None) -> int:
+        """Оценка добытого на поверхности (рынок или galactic average)."""
+        return _hold_value(self.surface_hold(), price_index)
+
+    def has_data(self) -> bool:
+        return bool(self.prospected or self.refined_total or self.cargo or self.deposits)
+
+    def hud_text(self, now: float | None = None, price_index=None) -> str:
+        """Строка для верхнего HUD: кольца и/или Rhino-сессия."""
         from .i18n import t
+        from . import values
 
         if not self.has_data():
             return ""
         parts: list[str] = []
+        if self.deposits:
+            top = max(self.deposits, key=lambda item: (item.tons, item.resource.lower()))
+            parts.append(t("mining.hud_deposits", n=len(self.deposits)))
+            parts.append(f"{top.resource} ×{top.tons}")
+            if self.surface_tons:
+                parts.append(t("mining.hud_surface_tons", n=self.surface_tons))
+            worth = self.surface_value(price_index)
+            if worth > 0:
+                parts.append(t("mining.hud_worth", value=values.credits(worth)))
+            rate = self.tons_per_hour
+            if rate > 0 and self.surface_tons:
+                parts.append(t("mining.hud_tph", rate=f"{rate:.0f}"))
+            return " · ".join(parts)
+
         rock = self.last_rock
         if rock is not None and rock.target:
             parts.append(f"{rock.target} {rock.share:.0f}%")
@@ -230,6 +331,43 @@ class MiningMetrics:
             parts.append(t("mining.hud_motherlodes", n=self.motherlodes))
         return " · ".join(parts)
 
+    def session_text(self, price_index=None) -> str:
+        """Подробнее для вкладки «Добыча»: залежи + оценка."""
+        from .i18n import t
+        from . import values
+
+        base = self.hud_text(price_index=price_index)
+        if not self.deposits:
+            return base
+        lines = [base] if base else []
+        ranked = sorted(self.deposits, key=lambda item: (-item.tons, item.resource.lower()))
+        for deposit in ranked[:6]:
+            lines.append(
+                t(
+                    "mining.deposit_line",
+                    resource=deposit.resource,
+                    tons=deposit.tons,
+                    lat=f"{deposit.lat:.4f}",
+                    lon=f"{deposit.lon:.4f}",
+                    body=deposit.body or "—",
+                )
+            )
+        worth = self.surface_value(price_index)
+        if worth > 0:
+            lines.append(t("mining.surface_worth", value=values.credits(worth)))
+        return " · ".join(lines) if len(lines) == 1 else " | ".join(lines)
+
+
+def surface_distance_m(lat1: float, lon1: float, lat2: float, lon2: float, radius_m: float) -> float:
+    """Расстояние по сфере планеты, метры."""
+    if radius_m <= 0:
+        radius_m = 6_371_000.0
+    a, b = map(math.radians, (lat1, lat2))
+    dlat = b - a
+    dlon = math.radians((lon2 - lon1 + 180) % 360 - 180)
+    h = math.sin(dlat / 2) ** 2 + math.cos(a) * math.cos(b) * math.sin(dlon / 2) ** 2
+    return 2 * radius_m * math.asin(math.sqrt(max(0.0, min(1.0, h))))
+
 
 def _material_name(item: dict) -> str:
     """Имя материала из журнала: `Type_Localised` / `Name_Localised` → человеческий вид."""
@@ -246,7 +384,7 @@ def _clean_name(value: str) -> str:
         text = text[1:-1]
         for prefix in ("Codex_Ent_", "SAA_SignalType_"):
             if text.startswith(prefix):
-                text = text[len(prefix):]
+                text = text[len(prefix) :]
         text = text.replace("_Name", "").replace("_", " ")
     return mining.canonical_mineral(text)
 

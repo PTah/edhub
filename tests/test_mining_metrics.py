@@ -13,8 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from edhud import hudmodel, prices  # noqa: E402
 from edhud.config import Config  # noqa: E402
-from edhud.miningstats import MiningMetrics  # noqa: E402
-from edhud.model import GameState  # noqa: E402
+from edhud.miningstats import DEPOSIT_MERGE_M, MiningMetrics, surface_distance_m  # noqa: E402
+from edhud.model import FLAG_HAS_LAT_LONG, FLAG_IN_SRV, GameState  # noqa: E402
 
 
 def prospect(target: str, share: float, content: str = "Medium", motherlode: bool = False) -> dict:
@@ -137,6 +137,82 @@ class HudRowTests(unittest.TestCase):
         self.assertIn("добыча", detail)
         self.assertIn("Alexandrite 32%", detail)
         self.assertIn("1 т", detail)
+
+
+class SurfaceDepositTests(unittest.TestCase):
+    def test_merge_nearby_same_resource(self):
+        metrics = MiningMetrics()
+        metrics.started = 1.0
+        surface = {
+            "lat": 10.0,
+            "lon": 20.0,
+            "radius": 6_000_000.0,
+            "system": "Sol",
+            "body": "Mars",
+            "body_id": 4,
+        }
+        for _ in range(3):
+            metrics.apply(
+                {"event": "MiningRefined", "Type": "bertrandite", "Type_Localised": "Bertrandite"},
+                now=2.0,
+                surface=surface,
+            )
+        self.assertEqual(len(metrics.deposits), 1)
+        self.assertEqual(metrics.deposits[0].tons, 3)
+        self.assertEqual(metrics.deposits[0].resource, "Bertrandite")
+        self.assertEqual(metrics.surface_tons, 3)
+        self.assertGreater(metrics.surface_value(), 0)
+
+    def test_far_points_are_separate_deposits(self):
+        metrics = MiningMetrics()
+        radius = 6_000_000.0
+        # ~1° по широте ≈ 100+ км — явно дальше DEPOSIT_MERGE_M
+        metrics.apply(
+            {"event": "MiningRefined", "Type": "indite", "Type_Localised": "Indite"},
+            now=1.0,
+            surface={"lat": 0.0, "lon": 0.0, "radius": radius, "system": "A", "body": "B", "body_id": 1},
+        )
+        metrics.apply(
+            {"event": "MiningRefined", "Type": "indite", "Type_Localised": "Indite"},
+            now=2.0,
+            surface={"lat": 1.0, "lon": 0.0, "radius": radius, "system": "A", "body": "B", "body_id": 1},
+        )
+        self.assertEqual(len(metrics.deposits), 2)
+        dist = surface_distance_m(0.0, 0.0, 1.0, 0.0, radius)
+        self.assertGreater(dist, DEPOSIT_MERGE_M)
+
+    def test_srv_refined_creates_deposit_via_state(self):
+        state = GameState()
+        state.system.name = "Test"
+        state.mining.started = 1.0
+        state.apply_status(
+            {
+                "Flags": FLAG_IN_SRV | FLAG_HAS_LAT_LONG,
+                "Latitude": 12.5,
+                "Longitude": -40.25,
+                "PlanetRadius": 5_500_000.0,
+                "BodyID": 3,
+                "BodyName": "Test 3",
+                "Altitude": 2.0,
+            }
+        )
+        state.apply({"event": "MiningRefined", "Type": "gallite", "Type_Localised": "Gallite"})
+        state.apply({"event": "MiningRefined", "Type": "gallite", "Type_Localised": "Gallite"})
+        self.assertEqual(len(state.mining.deposits), 1)
+        self.assertEqual(state.mining.deposits[0].resource, "Gallite")
+        self.assertEqual(state.mining.deposits[0].tons, 2)
+        self.assertAlmostEqual(state.mining.deposits[0].lat, 12.5)
+        text = state.mining.hud_text()
+        self.assertIn("залеж", text.lower())
+        self.assertIn("Gallite", text)
+
+    def test_ship_in_space_refined_has_no_deposit(self):
+        state = GameState()
+        state.system.name = "Test"
+        state.apply_status({"Flags": 0})  # не SRV, без lat
+        state.apply({"event": "MiningRefined", "Type": "platinum", "Type_Localised": "Platinum"})
+        self.assertEqual(state.mining.deposits, [])
+        self.assertEqual(state.mining.refined["Platinum"], 1)
 
 
 if __name__ == "__main__":

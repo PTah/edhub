@@ -1322,7 +1322,27 @@ class GameState:
         self.mining.apply(dict(e, event="ProspectedAsteroid"))
 
     def _on_miningrefined(self, e: dict) -> None:
-        self.mining.apply(dict(e, event="MiningRefined"))
+        self.mining.apply(dict(e, event="MiningRefined"), surface=self._surface_mining_context())
+
+    def _surface_mining_context(self) -> dict | None:
+        """Координаты для залежи Rhino/SRV: только на поверхности с lat/lon."""
+        st = self.status
+        if st.supercruise or st.docked:
+            return None
+        if not st.has_lat_long or st.lat is None or st.lon is None:
+            return None
+        # Large Planetary Vehicle / Scarab: IN_SRV; запасной критерий — низкая высота
+        if not (st.srv or (st.altitude is not None and st.altitude < 500.0)):
+            return None
+        body_id = st.body_id if st.body_id is not None else self.current_body_id
+        return {
+            "lat": float(st.lat),
+            "lon": float(st.lon),
+            "radius": float(st.planet_radius or 0.0),
+            "system": self.system.name or "",
+            "body": st.body_name or self.current_body_name or "",
+            "body_id": body_id,
+        }
 
     def _on_cargo(self, e: dict) -> None:
         self.mining.apply(dict(e, event="Cargo"))
