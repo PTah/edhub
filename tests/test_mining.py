@@ -183,7 +183,9 @@ def test_rows_from_state_pml_separate_from_geo():
     geo_row = next(row for row in rows if not row.pml_count)
     assert pml_row.pml_count == 12
     assert pml_row.sites == f"{t('mining.pml')} ×12"
+    assert pml_row.material == "" and pml_row.share == 0.0
     assert geo_row.sites == f"{t('mining.geological')} ×3"
+    assert geo_row.material == "Polonium"
     assert rows[0] is pml_row  # больше PML — выше
 
 

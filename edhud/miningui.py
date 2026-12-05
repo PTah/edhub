@@ -223,15 +223,15 @@ def rows_from_state(state, price_index=None, material: str | None = None) -> lis
         body_hotspots: dict[str, int] = dict(getattr(body, "hotspots", {}) or {})
         planet_class = getattr(body, "planet_class", None)
         pml = getattr(body, "mining_locations", None)
-        if pml and (not want or want in share_of):
+        # PML (Rhino): состав сайта журнал не отдаёт — material/share пустые.
+        # Фильтр сырья поверхности к этим строкам не применяется.
+        if pml:
             rows.append(
                 MiningRow(
                     system=system,
                     body=body.name,
                     subtype=planet_class or "",
                     sites=f"{t('mining.pml')} ×{int(pml)}",
-                    material=want or _best_material_name(share_of),
-                    share=float(share_of.get(want) or 0.0) if want else _best_material_share(share_of),
                     distance_ls=getattr(body, "distance_ls", None),
                     body_id=getattr(body, "body_id", None),
                     planet_class=planet_class,
@@ -322,8 +322,12 @@ def rows_from_remote(bodies: list[miningsearch.RemoteBody], material: str | None
     rows: list[MiningRow] = []
     for body in bodies:
         if body.has_surface_site():
-            best_name, best_share = body.best_material() or ("", 0.0)
             pml = int((body.signals or {}).get("Planetary Mining Location") or 0)
+            # У чистого/смешанного PML состав сайта неизвестен — не подставляем raw поверхности.
+            if pml:
+                best_name, best_share = "", 0.0
+            else:
+                best_name, best_share = body.best_material() or ("", 0.0)
             rows.append(
                 MiningRow(
                     system=body.system,

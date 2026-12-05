@@ -2,15 +2,14 @@
 import subprocess
 import sys
 
-VERSION = "1.12.7"
+VERSION = "1.12.8"
 
-NOTES = """**1.12.7: Rhino / PML во вкладке Добыча**
+NOTES = """**1.12.8: PML (Rhino) без ложного сырья поверхности**
 
-- Локальные Planetary Mining Location появляются в «Добыча» отдельными строками (не смешиваются с геологией).
-- Подсказка по деплою Rhino; HUD показывает PML ×N у тела.
-- Сортировка: больше PML и rocky/metal выше icy; подписи Spansh — PML (Rhino).
+- В строках PML колонки материал/доля пустые — это не состав сайта.
+- Геология по-прежнему показывает raw поверхности.
 
-Version 1.12.7."""
+Version 1.12.8."""
 
 ASSETS = [
     rf"dist\EDHUD-portable-{VERSION}.zip",
