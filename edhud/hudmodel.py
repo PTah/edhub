@@ -9,12 +9,16 @@
 """
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field
 
 from . import bio, codex, values
 from .i18n import jumps_word, t
 from .model import FIRST_LOGGED_MULTIPLIER, Body, GameState, RadarView
+
+# Позывной Fleet Carrier в Destination.Name: ABC-123
+_CARRIER_CALLSIGN_RE = re.compile(r"^[A-Za-z0-9]{3}-[A-Za-z0-9]{3}$")
 
 
 @dataclass
@@ -807,8 +811,31 @@ def _has_bio(body: Body) -> bool:
     return bool(body.bio_signals or body.genuses or body.organisms)
 
 
+def _has_destination_lock(state: GameState) -> bool:
+    """В Status есть цель Destination (планета, звезда, карриер, станция…)."""
+    status = state.status
+    if status.destination_body is not None:
+        return True
+    return bool((status.destination_name or "").strip())
+
+
+def _destination_is_carrier(state: GameState) -> bool:
+    """Лок Fleet Carrier: имя = позывной (свой или шаблон XXX-XXX)."""
+    name = (state.status.destination_name or "").strip()
+    if not name:
+        return False
+    callsign = (getattr(state.carrier, "callsign", None) or "").strip()
+    if callsign and name.casefold() == callsign.casefold():
+        return True
+    if _CARRIER_CALLSIGN_RE.fullmatch(name):
+        return True
+    return name.casefold() in {"fleet carrier", "carrier", "карриер"}
+
+
 def _destination_lock_body(state: GameState) -> Body | None:
-    """Залоченная планета (любая), не звезда и не «лок системы» (Body 0)."""
+    """Залоченная планета (любая), не звезда, не карриер и не «лок системы» (Body 0)."""
+    if _destination_is_carrier(state):
+        return None
     body_id = state.status.destination_body
     if body_id is None or body_id == 0:
         return None
@@ -825,7 +852,7 @@ def _destination_lock_body(state: GameState) -> Body | None:
 
 
 def _destination_bio_body(state: GameState, own: dict[int, Body]) -> Body | None:
-    """Лок именно био-планеты. Лок звезды (Body 0) / системы → None → сводка всех био."""
+    """Лок именно био-планеты. Звезда / карриер / станция → None."""
     locked = _destination_lock_body(state)
     if locked is None:
         return None
@@ -860,7 +887,8 @@ def _focus_bio_body(state: GameState) -> Body | None:
     • после взлёта ещё рядом с телом (BodyID+lat), или
     • открыт FSS (GuiFocus 9) и выбрана карточка тела.
 
-    Сняли лок / лок звезды (Body 0) / LeaveBody в космосе → все био системы.
+    Сняли лок / LeaveBody в космосе → все био системы (если Destination пуст).
+    Лок звезды, карриера, станции — не карточка планеты (панель скроет сводку).
     BodyID+lat без лока и без «после взлёта» карточку одной планеты не держат.
     """
     status = state.status
@@ -875,8 +903,8 @@ def _focus_bio_body(state: GameState) -> Body | None:
     if not own:
         return None
 
-    # лок звезды / системы → сводка (даже если ещё «рядом» с планетой)
-    if status.destination_body == 0:
+    # лок звезды / карриера — не фокус био-планеты
+    if status.destination_body == 0 or _destination_is_carrier(state):
         return None
 
     # после взлёта / LeaveBody / снятия лока: рядом с телом — ещё карточка; иначе сводка
@@ -1175,23 +1203,20 @@ def build_bio_board(state: GameState) -> BioBoard | None:
     На прыжке в другую систему окно закрывается и снова появляется после FSS,
     если в новой системе есть биология.
 
-    Сводка «био в системе» — только без лока планеты. Залочили планету с био —
-    её карточка; залочили планету без био — панель скрыта (не чужие сигналы).
+    Сводка «био в системе» — только без лока Destination. Залочили планету с био —
+    её карточка; залочили карриер / звезду / станцию / планету без био — панель
+    скрыта (не чужие сигналы системы). F11 / force_system — снова сводка.
     """
     if state.bio_panel_suppressed():
         return None
     focus = _focus_bio_body(state)
     force = getattr(state, "bio_force_system", False)
-    star_lock = state.status.destination_body == 0
-    # на поверхности без био — сводку системы не показываем (лок звезды / force — исключение)
-    if focus is None and _hard_on_body(state):
-        if not force and not star_lock:
-            return None
-    # залочена планета без биологии — не подменяем карточку сводкой системы
-    if focus is None and not force and not star_lock:
-        locked = _destination_lock_body(state)
-        if locked is not None and not _has_bio(locked):
-            return None
+    # на поверхности без био — сводку системы не показываем
+    if focus is None and _hard_on_body(state) and not force:
+        return None
+    # любой лок Destination, кроме карточки био-планеты — не сводка системы
+    if focus is None and not force and _has_destination_lock(state):
+        return None
     bodies = _own_bio_bodies(state)
     if not bodies and focus is None:
         return None

@@ -2749,8 +2749,8 @@ class BioBoardTests(unittest.TestCase):
         assert board is not None
         self.assertTrue(board.title.startswith("2 · био ×2"), board.title)
 
-    def test_star_lock_shows_all_system_bio(self):
-        """Лок звезды (Destination.Body = 0) → слева все био системы, не одна планета."""
+    def test_star_lock_hides_system_bio(self):
+        """Лок звезды (Destination.Body = 0) — не сводка биосистемы (есть лок ≠ био-планета)."""
         from edhud.model import FLAG_HAS_LAT_LONG
 
         state = GameState()
@@ -2758,7 +2758,6 @@ class BioBoardTests(unittest.TestCase):
         self._icy(state, 1, 4)
         second = self._icy(state, 2, 2)
         second.name = "Test 2"
-        # как после взлёта: BodyID + lat + атмосфера ещё могут быть, но лок — звезда
         state.in_atmosphere = True
         state.apply_status(
             {
@@ -2772,12 +2771,41 @@ class BioBoardTests(unittest.TestCase):
             }
         )
         self.assertTrue(state.in_atmosphere)
+        self.assertIsNone(hudmodel.build_bio_board(state))
+
+    def test_carrier_lock_hides_system_bio(self):
+        """Лок карриера — панель био скрыта, даже если Destination.Body указывает на био-тело."""
+        state = GameState()
+        self._icy(state, 1, 4)
+        second = self._icy(state, 2, 2)
+        second.name = "Test 2"
+        state.carrier.carrier_id = 1
+        state.carrier.callsign = "GHY-7TZ"
+        state.carrier.system = "Test"
+
         board = hudmodel.build_bio_board(state)
         self.assertIsNotNone(board)
         assert board is not None
         self.assertEqual(board.title, "биосигналы ×6")
-        headers = [line for line in board.lines if "×" in line.text and "итого" not in line.text]
-        self.assertEqual(len(headers), 2)
+
+        # игра часто ставит Body = планета парковки, Name = позывной
+        state.apply_status(
+            {
+                "Flags": 0,
+                "Destination": {"System": 1, "Body": 1, "Name": "GHY-7TZ"},
+            }
+        )
+        self.assertTrue(hudmodel._destination_is_carrier(state))
+        self.assertIsNone(hudmodel.build_bio_board(state))
+
+        # чужой карриер по шаблону позывного
+        state.apply_status(
+            {
+                "Flags": 0,
+                "Destination": {"System": 1, "Body": 2, "Name": "ABC-123"},
+            }
+        )
+        self.assertIsNone(hudmodel.build_bio_board(state))
 
     def test_liftoff_keeps_planet_while_near(self):
         """После взлёта (R), пока BodyID+lat — био этой планеты, не сводка системы."""
