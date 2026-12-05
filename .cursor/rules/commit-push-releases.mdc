@@ -9,7 +9,10 @@ alwaysApply: true
 
 1. `git add` релевантных файлов (не коммитить секреты)
 2. `git commit` с кратким сообщением на русском в стиле репозитория
-3. `git push` в `origin`
-4. Запустить `.\build_windows.bat` и кратко указать пути к Portable/Setup
+3. Поднять версию в `pyproject.toml` и `edhud/__init__.py` (если ещё не поднята) и обновить `tools/publish_release.py` (VERSION + NOTES + ASSETS)
+4. `git push` в `origin`
+5. Запустить `.\build_windows.bat`
+6. Опубликовать GitHub Release: `python tools/publish_release.py` (апдейтер в программе смотрит именно `github.com/PTah/edhub/releases/latest`, без этого шага «Check for updates» не увидит новую версию)
+7. Кратко указать пути к Portable/Setup и URL релиза
 
 Не спрашивать разрешения на этот цикл, если пользователь явно не сказал «без коммита» / «только код».
