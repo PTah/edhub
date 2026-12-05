@@ -110,6 +110,17 @@ def struct_pack_i16(samples: list[int]) -> bytes:
     return values.tobytes()
 
 
+def _wav_pcm16_mono(pcm: bytes, rate: int) -> bytes:
+    """Сырой PCM 16-bit mono → полный WAV (для winsound.SND_MEMORY нужен заголовок)."""
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(int(rate))
+        handle.writeframes(pcm)
+    return buffer.getvalue()
+
+
 def _play_file(path: Path) -> None:
     if sys.platform != "win32":
         return
@@ -119,15 +130,14 @@ def _play_file(path: Path) -> None:
         raw = path.read_bytes()
     except OSError:
         return
-    # всегда прогоняем через нормализацию: winsound капризен к стерео/24 битам
+    # всегда прогоняем через нормализацию: winsound капризен к стерео/24 битам.
+    # SND_MEMORY принимает только образ целого WAV — не сырой PCM.
     normalized = _pcm16_mono(raw)
     if normalized is None:
         return
-    data, _rate = normalized
-    data, _rate = _pcm16_mono(raw)
-    if data is None:
-        return
-    winsound.PlaySound(data, winsound.SND_MEMORY | winsound.SND_NODEFAULT)
+    pcm, rate = normalized
+    wav = _wav_pcm16_mono(pcm, rate)
+    winsound.PlaySound(wav, winsound.SND_MEMORY | winsound.SND_NODEFAULT)
 
 
 class CarrierSounds(threading.Thread):

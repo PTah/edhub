@@ -194,15 +194,30 @@ class WaveNormalizeTests(unittest.TestCase):
         original = self._wav(2, 2, frames, rate=44100)
         data, rate = carriersound._pcm16_mono(original)
         self.assertEqual(rate, 44100)
-        buffer = io.BytesIO()
-        with wave.open(buffer, "wb") as handle:
-            handle.setnchannels(1)
-            handle.setsampwidth(2)
-            handle.setframerate(rate)
-            handle.writeframes(data)
-        with wave.open(io.BytesIO(buffer.getvalue()), "rb") as check:
+        wav = carriersound._wav_pcm16_mono(data, rate)
+        self.assertTrue(wav.startswith(b"RIFF"))
+        with wave.open(io.BytesIO(wav), "rb") as check:
             self.assertEqual(check.getnchannels(), 1)
             self.assertEqual(check.getsampwidth(), 2)
+            self.assertEqual(check.getframerate(), 44100)
+
+    def test_empty_custom_uses_builtin(self) -> None:
+        """Пустое поле в настройках → встроенный сэмпл, не «тишина»."""
+        for key in carriersound.ALL_SOUNDS:
+            self.assertEqual(
+                carriersound.resolve_path(key, ""),
+                carriersound.builtin_path(key),
+            )
+            self.assertEqual(
+                carriersound.resolve_path(key, None),
+                carriersound.builtin_path(key),
+            )
+
+    @unittest.skipUnless(sys.platform == "win32", "winsound только на Windows")
+    def test_builtin_play_does_not_raise(self) -> None:
+        """Регресс: раньше в SND_MEMORY уходил сырой PCM без заголовка."""
+        path = carriersound.builtin_path(carriersound.PREPARE)
+        carriersound._play_file(path)
 
 
 if __name__ == "__main__":
