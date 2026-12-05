@@ -224,6 +224,8 @@ def _body_row(state: GameState, cfg) -> Row:
                     row.segments.append(Segment(f" ({genuses})", "muted"))
     if body.geo_signals:
         row.segments.append(Segment(t("hud.geo", n=body.geo_signals), "muted"))
+    if body.mining_locations:
+        row.segments.append(Segment(t("hud.pml", n=body.mining_locations), "muted"))
 
     if body.landable or body.bio_signals:
         row.segments.append(Segment("   DSS ", "dim"))

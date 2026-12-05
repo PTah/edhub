@@ -71,7 +71,18 @@ class RemoteBody:
         return str(name), float(share or 0.0)
 
     def signals_label(self) -> str:
-        return ", ".join(f"{name} ×{count}" for name, count in self.surface_signals()) or "—"
+        from .i18n import t
+
+        parts: list[str] = []
+        for name, count in self.surface_signals():
+            if name == "Planetary Mining Location":
+                label = t("mining.pml")
+            elif name == "Geological":
+                label = t("mining.geological")
+            else:
+                label = name
+            parts.append(f"{label} ×{count}")
+        return ", ".join(parts) or "—"
 
 
 def _float(value) -> float:

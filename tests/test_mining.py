@@ -2,8 +2,10 @@
 """Вкладка «Добыча»: справочник материалов, индекс цен, разбор Spansh."""
 import time
 
-from edhud import mining, miningsearch, prices
-from edhud.miningui import rows_from_remote, rows_from_state
+from edhud import hudmodel, mining, miningsearch, prices
+from edhud.config import Config
+from edhud.i18n import t
+from edhud.miningui import MiningTab, rows_from_remote, rows_from_state
 from edhud.model import Body, GameState
 
 
@@ -105,7 +107,7 @@ def test_parse_spansh_body():
     assert body.has_surface_site()
     assert body.share("Polonium") == 1.8
     assert body.best_material()[0] == "Polonium"
-    assert body.signals_label() == "Planetary Mining Location ×6"
+    assert body.signals_label() == f"{t('mining.pml')} ×6"
 
 
 def test_pick_surface_sorts_by_material_share():
@@ -164,6 +166,70 @@ def test_rows_from_state(tmp_path):
     ring_row = next(row for row in rows if row.body == "Test 2")
     assert ring_row.price == 250_000 and ring_row.price_exact
     assert ring_row.hotspots == {"Alexandrite": 3}
+
+
+def test_rows_from_state_pml_separate_from_geo():
+    state = GameState()
+    state.system.name = "RhinoSys"
+    body = Body(body_id=1, name="Rhino 1", planet_class="Rocky body", landable=True)
+    body.mining_locations = 12
+    body.geo_signals = 3
+    body.materials = {"Iron": 20.0, "Polonium": 1.2}
+    state.system.bodies[1] = body
+
+    rows = rows_from_state(state)
+    assert len(rows) == 2
+    pml_row = next(row for row in rows if row.pml_count)
+    geo_row = next(row for row in rows if not row.pml_count)
+    assert pml_row.pml_count == 12
+    assert pml_row.sites == f"{t('mining.pml')} ×12"
+    assert geo_row.sites == f"{t('mining.geological')} ×3"
+    assert rows[0] is pml_row  # больше PML — выше
+
+
+def test_rows_from_state_pml_only():
+    state = GameState()
+    state.system.name = "OnlyPml"
+    icy = Body(body_id=1, name="Icy A", planet_class="Icy body", landable=True)
+    icy.mining_locations = 4
+    rocky = Body(body_id=2, name="Rocky B", planet_class="Rocky body", landable=True)
+    rocky.mining_locations = 4
+    state.system.bodies[1] = icy
+    state.system.bodies[2] = rocky
+
+    rows = rows_from_state(state)
+    assert len(rows) == 2
+    assert all(row.pml_count == 4 for row in rows)
+    assert rows[0].body == "Rocky B"  # rocky выше icy при равном PML
+
+
+def test_local_signature_tracks_pml():
+    colors = {"bg": "#000", "panel": "#111", "fg": "#fff", "muted": "#888", "accent": "#f80", "row": "#111"}
+    tab = MiningTab.__new__(MiningTab)
+    tab.colors = colors
+
+    state = GameState()
+    state.system.name = "Sig"
+    body = Body(body_id=7, name="P", planet_class="Rocky body")
+    state.system.bodies[7] = body
+    before = MiningTab._local_signature(tab, state)
+    body.mining_locations = 9
+    after = MiningTab._local_signature(tab, state)
+    assert before != after
+    assert after[1][0][1] == 9
+
+
+def test_hud_shows_pml():
+    state = GameState()
+    state.system.name = "HudPml"
+    body = Body(body_id=1, name="Hud 1", planet_class="Rocky body", landable=True)
+    body.mining_locations = 8
+    state.system.bodies[1] = body
+    state.current_body_id = 1
+
+    text = hudmodel.build_view(state, Config()).body_row.text
+    assert "PML" in text
+    assert "8" in text
 
 
 def test_rows_from_remote_uses_price_index(tmp_path):

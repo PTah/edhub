@@ -3,8 +3,8 @@
 
 Два источника строк:
 
-* локальный — тела текущей системы из журнала (`geo_signals`, `hotspots`,
-  `materials`), то есть то, что игра уже рассказала про эту систему;
+* локальный — тела текущей системы из журнала (`mining_locations` / PML для
+  Rhino, `geo_signals`, `hotspots`, `materials`);
 * внешний — Spansh (`miningsearch`), поиск тел в радиусе от текущей системы
   по материалу поверхности.
 
@@ -57,6 +57,7 @@ class MiningRow:
     body_id: int | None = None
     address: int | None = None
     planet_class: str | None = None
+    pml_count: int = 0  # Planetary Mining Location (Rhino)
     origin: str = "here"  # here | db | spansh
 
     def sort_key(self, column: str):
@@ -150,6 +151,31 @@ def _sites_label(count: int, reserve: str | None = None) -> str:
     return f"{label} · {reserve}" if reserve else label
 
 
+def _planet_class_rank(planet_class: str | None) -> int:
+    """Меньше — лучше для Rhino: metal/rocky выше icy/water."""
+    text = (planet_class or "").lower()
+    if "metal" in text:
+        return 0
+    if "rocky" in text:
+        return 1
+    if "water" in text:
+        return 3
+    if "icy" in text or "ice" in text:
+        return 4
+    return 2
+
+
+def _rows_sort_key(row: MiningRow) -> tuple:
+    """Сначала больше PML, затем rocky/metal, surface раньше колец."""
+    return (
+        -int(row.pml_count or 0),
+        _planet_class_rank(row.planet_class or row.subtype),
+        0 if not row.hotspots else 1,
+        row.system.lower(),
+        row.body.lower(),
+    )
+
+
 def ring_hint(ring_types, reserve: str | None = None, density: float | None = None) -> str:
     """«Icy · Pristine · плотн. 10.01 — ядро: …, лазер: …» — что копать в кольце."""
     kinds = mining.ring_kinds(ring_types)
@@ -186,7 +212,7 @@ def best_sell_hint(price_index, material: str | None, origin=None, jump_range: f
 
 
 def rows_from_state(state, price_index=None, material: str | None = None) -> list[MiningRow]:
-    """Тела текущей системы: точки добычи на поверхности и кольца с хотспотами."""
+    """Тела текущей системы: PML (Rhino), геология и кольца с хотспотами."""
     rows: list[MiningRow] = []
     system = state.system.name or ""
     want = (material or "").strip()
@@ -195,19 +221,36 @@ def rows_from_state(state, price_index=None, material: str | None = None) -> lis
             continue
         share_of: dict[str, float] = dict(getattr(body, "materials", {}) or {})
         body_hotspots: dict[str, int] = dict(getattr(body, "hotspots", {}) or {})
+        planet_class = getattr(body, "planet_class", None)
+        pml = getattr(body, "mining_locations", None)
+        if pml and (not want or want in share_of):
+            rows.append(
+                MiningRow(
+                    system=system,
+                    body=body.name,
+                    subtype=planet_class or "",
+                    sites=f"{t('mining.pml')} ×{int(pml)}",
+                    material=want or _best_material_name(share_of),
+                    share=float(share_of.get(want) or 0.0) if want else _best_material_share(share_of),
+                    distance_ls=getattr(body, "distance_ls", None),
+                    body_id=getattr(body, "body_id", None),
+                    planet_class=planet_class,
+                    pml_count=int(pml),
+                )
+            )
         geo = getattr(body, "geo_signals", None)
         if geo and (not want or want in share_of):
             rows.append(
                 MiningRow(
                     system=system,
                     body=body.name,
-                    subtype=getattr(body, "planet_class", None) or "",
+                    subtype=planet_class or "",
                     sites=f"{t('mining.geological')} ×{int(geo)}",
                     material=want or _best_material_name(share_of),
                     share=float(share_of.get(want) or 0.0) if want else _best_material_share(share_of),
                     distance_ls=getattr(body, "distance_ls", None),
                     body_id=getattr(body, "body_id", None),
-                    planet_class=getattr(body, "planet_class", None),
+                    planet_class=planet_class,
                 )
             )
         if body_hotspots and (not want or want in body_hotspots):
@@ -219,7 +262,7 @@ def rows_from_state(state, price_index=None, material: str | None = None) -> lis
                     system=system,
                     body=body.name,
                     subtype=" · ".join(getattr(body, "ring_types", None) or [])
-                    or (getattr(body, "planet_class", None) or ""),
+                    or (planet_class or ""),
                     sites=_sites_label(sum(body_hotspots.values()), getattr(body, "reserve_level", None)),
                     material=top_name,
                     distance_ls=getattr(body, "distance_ls", None),
@@ -229,10 +272,10 @@ def rows_from_state(state, price_index=None, material: str | None = None) -> lis
                     density=getattr(body, "ring_density", None),
                     hotspots=body_hotspots,
                     body_id=getattr(body, "body_id", None),
-                    planet_class=getattr(body, "planet_class", None),
+                    planet_class=planet_class,
                 )
             )
-    rows.sort(key=lambda row: (row.system.lower(), row.body.lower()))
+    rows.sort(key=_rows_sort_key)
     return rows
 
 
@@ -280,6 +323,7 @@ def rows_from_remote(bodies: list[miningsearch.RemoteBody], material: str | None
     for body in bodies:
         if body.has_surface_site():
             best_name, best_share = body.best_material() or ("", 0.0)
+            pml = int((body.signals or {}).get("Planetary Mining Location") or 0)
             rows.append(
                 MiningRow(
                     system=body.system,
@@ -292,6 +336,9 @@ def rows_from_remote(bodies: list[miningsearch.RemoteBody], material: str | None
                     distance_ls=body.distance_ls,
                     body_id=body.body_id,
                     address=body.address,
+                    planet_class=body.subtype,
+                    pml_count=pml,
+                    origin="spansh",
                 )
             )
         if body.ring_types:
@@ -321,6 +368,7 @@ def rows_from_remote(bodies: list[miningsearch.RemoteBody], material: str | None
                     origin="spansh",
                 )
             )
+    rows.sort(key=_rows_sort_key)
     return rows
 
 
@@ -515,6 +563,18 @@ class MiningTab:
         )
         self.save_button.pack(side="left")
 
+        self.rhino_tip = tk.Label(
+            self.frame,
+            text=t("mining.rhino_tip"),
+            bg=self.colors["bg"],
+            fg=self.colors["muted"],
+            anchor="w",
+            justify="left",
+            wraplength=960,
+            font=(self.ui_family, max(9, self.ui_size - 1)),
+        )
+        self.rhino_tip.pack(fill="x", pady=(0, 4))
+
         tk.Label(
             self.frame,
             textvariable=self._status,
@@ -606,6 +666,7 @@ class MiningTab:
             (getattr(self, "local_button", None), "mining.here"),
             (getattr(self, "db_button", None), "mining.db_search"),
             (getattr(self, "save_button", None), "mining.save_belt"),
+            (getattr(self, "rhino_tip", None), "mining.rhino_tip"),
         ):
             if widget is None:
                 continue
@@ -642,7 +703,7 @@ class MiningTab:
         self.refresh(quiet=True)
 
     def _local_signature(self, state) -> tuple:
-        """Что показывает текущая система: тела, геология, минералы колец."""
+        """Что показывает текущая система: PML, геология, минералы колец."""
         bodies = getattr(getattr(state, "system", None), "bodies", None) or {}
         return (
             getattr(getattr(state, "system", None), "name", "") or "",
@@ -650,11 +711,14 @@ class MiningTab:
                 sorted(
                     (
                         int(getattr(body, "body_id", 0) or 0),
+                        int(getattr(body, "mining_locations", 0) or 0),
                         int(getattr(body, "geo_signals", 0) or 0),
                         tuple(sorted((getattr(body, "hotspots", None) or {}).items())),
                     )
                     for body in bodies.values()
-                    if getattr(body, "geo_signals", None) or getattr(body, "hotspots", None)
+                    if getattr(body, "mining_locations", None)
+                    or getattr(body, "geo_signals", None)
+                    or getattr(body, "hotspots", None)
                 )
             ),
         )
