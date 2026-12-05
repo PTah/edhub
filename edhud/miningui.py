@@ -58,6 +58,7 @@ class MiningRow:
     address: int | None = None
     planet_class: str | None = None
     pml_count: int = 0  # Planetary Mining Location (Rhino)
+    kind: str = ""  # pml | geo | ring
     origin: str = "here"  # here | db | spansh
 
     def sort_key(self, column: str):
@@ -100,6 +101,11 @@ class MiningRow:
 
 COLUMNS_INDEX = {key: index for index, (key, _title, _w, _a) in enumerate(COLUMNS)}
 
+KIND_ALL = ""
+KIND_PML = "pml"
+KIND_GEO = "geo"
+KIND_RING = "ring"
+
 # материалы для выпадающего списка: сначала редкие
 MATERIAL_CHOICES: tuple[str, ...] = tuple(
     name
@@ -108,6 +114,14 @@ MATERIAL_CHOICES: tuple[str, ...] = tuple(
         key=lambda item: (-item[1], item[0].lower()),
     )
 )
+
+
+def filter_rows_by_kind(rows: list[MiningRow], kind: str | None) -> list[MiningRow]:
+    """Оставить только PML / геологию / кольца; пустой kind — всё."""
+    want = (kind or "").strip()
+    if not want:
+        return list(rows)
+    return [row for row in rows if row.kind == want]
 
 
 def rows_from_spansh(
@@ -139,6 +153,7 @@ def rows_from_spansh(
                 address=hit.address,
                 density=hit.density,
                 planet_class=hit.kind,
+                kind=KIND_RING,
                 origin="spansh",
             )
         )
@@ -236,6 +251,7 @@ def rows_from_state(state, price_index=None, material: str | None = None) -> lis
                     body_id=getattr(body, "body_id", None),
                     planet_class=planet_class,
                     pml_count=int(pml),
+                    kind=KIND_PML,
                 )
             )
         geo = getattr(body, "geo_signals", None)
@@ -251,6 +267,7 @@ def rows_from_state(state, price_index=None, material: str | None = None) -> lis
                     distance_ls=getattr(body, "distance_ls", None),
                     body_id=getattr(body, "body_id", None),
                     planet_class=planet_class,
+                    kind=KIND_GEO,
                 )
             )
         if body_hotspots and (not want or want in body_hotspots):
@@ -273,6 +290,7 @@ def rows_from_state(state, price_index=None, material: str | None = None) -> lis
                     hotspots=body_hotspots,
                     body_id=getattr(body, "body_id", None),
                     planet_class=planet_class,
+                    kind=KIND_RING,
                 )
             )
     rows.sort(key=_rows_sort_key)
@@ -311,6 +329,7 @@ def rows_from_hotspots(
                 body_id=ring.body_id,
                 address=ring.address,
                 planet_class=ring.planet_class,
+                kind=KIND_RING,
                 origin="db",
             )
         )
@@ -318,22 +337,37 @@ def rows_from_hotspots(
 
 
 def rows_from_remote(bodies: list[miningsearch.RemoteBody], material: str | None, price_index=None) -> list[MiningRow]:
-    """Строки из ответа Spansh: поверхностные точки и кольца."""
+    """Строки из ответа Spansh: поверхностные точки и кольца (PML и геология раздельно)."""
     rows: list[MiningRow] = []
     for body in bodies:
-        if body.has_surface_site():
-            pml = int((body.signals or {}).get("Planetary Mining Location") or 0)
-            # У чистого/смешанного PML состав сайта неизвестен — не подставляем raw поверхности.
-            if pml:
-                best_name, best_share = "", 0.0
-            else:
-                best_name, best_share = body.best_material() or ("", 0.0)
+        signals = body.signals or {}
+        pml = int(signals.get("Planetary Mining Location") or 0)
+        geo = int(signals.get("Geological") or 0)
+        if pml:
             rows.append(
                 MiningRow(
                     system=body.system,
                     body=body.name,
                     subtype=body.subtype or "",
-                    sites=body.signals_label(),
+                    sites=f"{t('mining.pml')} ×{pml}",
+                    distance_ly=body.distance_ly,
+                    distance_ls=body.distance_ls,
+                    body_id=body.body_id,
+                    address=body.address,
+                    planet_class=body.subtype,
+                    pml_count=pml,
+                    kind=KIND_PML,
+                    origin="spansh",
+                )
+            )
+        if geo:
+            best_name, best_share = body.best_material() or ("", 0.0)
+            rows.append(
+                MiningRow(
+                    system=body.system,
+                    body=body.name,
+                    subtype=body.subtype or "",
+                    sites=f"{t('mining.geological')} ×{geo}",
                     material=best_name,
                     share=best_share,
                     distance_ly=body.distance_ly,
@@ -341,7 +375,7 @@ def rows_from_remote(bodies: list[miningsearch.RemoteBody], material: str | None
                     body_id=body.body_id,
                     address=body.address,
                     planet_class=body.subtype,
-                    pml_count=pml,
+                    kind=KIND_GEO,
                     origin="spansh",
                 )
             )
@@ -369,6 +403,7 @@ def rows_from_remote(bodies: list[miningsearch.RemoteBody], material: str | None
                     price_exact=exact,
                     body_id=body.body_id,
                     address=body.address,
+                    kind=KIND_RING,
                     origin="spansh",
                 )
             )
@@ -465,6 +500,7 @@ class MiningTab:
         self._searching = False
         self._radius = tk.StringVar(value=f"{int(default_radius)}")
         self._material = tk.StringVar(value="")
+        self._kind_label = tk.StringVar(value=t("mining.filter_all"))
         self._status = tk.StringVar(value="")
         self._build()
 
@@ -513,6 +549,24 @@ class MiningTab:
         )
         self.material_combo.pack(side="left", padx=(4, 10))
         self.material_combo.bind("<<ComboboxSelected>>", self._on_material_change)
+
+        self.kind_label = tk.Label(
+            bar,
+            text=t("mining.kind"),
+            bg=self.colors["bg"],
+            fg=self.colors["muted"],
+            font=(self.ui_family, self.ui_size),
+        )
+        self.kind_label.pack(side="left")
+        self.kind_combo = ttk.Combobox(
+            bar,
+            textvariable=self._kind_label,
+            values=self._kind_choice_labels(),
+            width=14,
+            state="readonly",
+        )
+        self.kind_combo.pack(side="left", padx=(4, 10))
+        self.kind_combo.bind("<<ComboboxSelected>>", self._on_kind_change)
 
         self.search_button = tk.Button(
             bar,
@@ -663,9 +717,11 @@ class MiningTab:
             self.cfg = cfg
             self.ui_family = getattr(cfg, "ui_font_family", None) or self.ui_family
             self.ui_size = int(getattr(cfg, "ui_font_size", None) or self.ui_size)
+        current_kind = self._kind_now()
         for widget, key in (
             (getattr(self, "radius_label", None), "mining.radius"),
             (getattr(self, "material_label", None), "mining.material"),
+            (getattr(self, "kind_label", None), "mining.kind"),
             (getattr(self, "search_button", None), "mining.search"),
             (getattr(self, "local_button", None), "mining.here"),
             (getattr(self, "db_button", None), "mining.db_search"),
@@ -676,6 +732,12 @@ class MiningTab:
                 continue
             try:
                 widget.configure(text=t(key))
+            except tk.TclError:
+                pass
+        if getattr(self, "kind_combo", None) is not None:
+            try:
+                self.kind_combo.configure(values=self._kind_choice_labels())
+                self._kind_label.set(self._label_for_kind(current_kind))
             except tk.TclError:
                 pass
         if getattr(self, "tree", None) is not None:
@@ -744,11 +806,15 @@ class MiningTab:
             self._status.set(self._local_status_text(material))
 
     def _local_status_text(self, material: str) -> str:
+        n = len(self._visible_rows())
         parts = [
-            t("mining.local_status", n=len(self._rows))
+            t("mining.local_status", n=n)
             if not material
-            else t("mining.filter_status", n=len(self._rows), material=material)
+            else t("mining.filter_status", n=n, material=material)
         ]
+        kind = self._kind_now()
+        if kind:
+            parts.append(self._label_for_kind(kind))
         metrics = getattr(self._state, "mining", None)
         if metrics is not None:
             stats_text = metrics.session_text(self.price_index)
@@ -846,12 +912,58 @@ class MiningTab:
         elif self._source == "spansh":
             self._rows = rows_from_remote(self._remote_bodies, self._material_now() or None, self.price_index)
             self._render()
-            self._status.set(t("mining.found", n=len(self._rows)))
+            self._status.set(t("mining.found", n=len(self._visible_rows())))
         else:
             self.refresh()
 
+    def _on_kind_change(self, _event=None) -> None:
+        """Сменили тип добычи — только перерисовка текущего набора строк."""
+        self._render()
+        if self._source == "here":
+            self._status.set(self._local_status_text(self._material_now()))
+        elif self._source == "spansh":
+            self._status.set(t("mining.found", n=len(self._visible_rows())))
+        elif self._source == "db":
+            self._status.set(
+                t(
+                    "mining.db_status",
+                    n=len(self._visible_rows()),
+                    total=len(self.hotspot_store) if self.hotspot_store is not None else 0,
+                    radius=int(self._radius_now()),
+                    material=self._material_now() or t("mining.any_material"),
+                )
+            )
+
+    def _kind_choice_labels(self) -> tuple[str, ...]:
+        return tuple(self._label_for_kind(code) for code, _key in self._kind_choices())
+
+    @staticmethod
+    def _kind_choices() -> tuple[tuple[str, str], ...]:
+        return (
+            (KIND_ALL, "mining.filter_all"),
+            (KIND_PML, "mining.filter_pml"),
+            (KIND_GEO, "mining.filter_geo"),
+            (KIND_RING, "mining.filter_rings"),
+        )
+
+    def _label_for_kind(self, kind: str) -> str:
+        for code, key in self._kind_choices():
+            if code == kind:
+                return t(key)
+        return t("mining.filter_all")
+
+    def _kind_now(self) -> str:
+        label = (self._kind_label.get() or "").strip()
+        for code, key in self._kind_choices():
+            if label == t(key):
+                return code
+        return KIND_ALL
+
     def _material_now(self) -> str:
         return (self._material.get() or "").strip()
+
+    def _visible_rows(self) -> list[MiningRow]:
+        return filter_rows_by_kind(self._rows, self._kind_now())
 
     def _radius_now(self) -> float:
         try:
@@ -926,7 +1038,7 @@ class MiningTab:
             self._status.set(self._status.get() or t("mining.empty"))
 
     def _sorted_rows(self) -> list[MiningRow]:
-        rows = list(self._rows)
+        rows = list(self._visible_rows())
         try:
             rows.sort(key=lambda row: row.sort_key(self._sort_column), reverse=self._sort_desc)
         except TypeError:

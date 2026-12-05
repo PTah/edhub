@@ -5,7 +5,15 @@ import time
 from edhud import hudmodel, mining, miningsearch, prices
 from edhud.config import Config
 from edhud.i18n import t
-from edhud.miningui import MiningTab, rows_from_remote, rows_from_state
+from edhud.miningui import (
+    KIND_GEO,
+    KIND_PML,
+    KIND_RING,
+    MiningTab,
+    filter_rows_by_kind,
+    rows_from_remote,
+    rows_from_state,
+)
 from edhud.model import Body, GameState
 
 
@@ -163,9 +171,14 @@ def test_rows_from_state(tmp_path):
     assert len(rows) == 2
     geo_row = next(row for row in rows if row.body == "Test 1")
     assert geo_row.material == "Polonium" and geo_row.share == 2.5
+    assert geo_row.kind == KIND_GEO
     ring_row = next(row for row in rows if row.body == "Test 2")
     assert ring_row.price == 250_000 and ring_row.price_exact
     assert ring_row.hotspots == {"Alexandrite": 3}
+    assert ring_row.kind == KIND_RING
+    assert [row.kind for row in filter_rows_by_kind(rows, KIND_GEO)] == [KIND_GEO]
+    assert [row.kind for row in filter_rows_by_kind(rows, KIND_RING)] == [KIND_RING]
+    assert filter_rows_by_kind(rows, KIND_PML) == []
 
 
 def test_rows_from_state_pml_separate_from_geo():
@@ -180,13 +193,16 @@ def test_rows_from_state_pml_separate_from_geo():
     rows = rows_from_state(state)
     assert len(rows) == 2
     pml_row = next(row for row in rows if row.pml_count)
-    geo_row = next(row for row in rows if not row.pml_count)
+    geo_row = next(row for row in rows if row.kind == KIND_GEO)
     assert pml_row.pml_count == 12
+    assert pml_row.kind == KIND_PML
     assert pml_row.sites == f"{t('mining.pml')} ×12"
     assert pml_row.material == "" and pml_row.share == 0.0
     assert geo_row.sites == f"{t('mining.geological')} ×3"
     assert geo_row.material == "Polonium"
     assert rows[0] is pml_row  # больше PML — выше
+    assert len(filter_rows_by_kind(rows, KIND_PML)) == 1
+    assert len(filter_rows_by_kind(rows, KIND_GEO)) == 1
 
 
 def test_rows_from_state_pml_only():
