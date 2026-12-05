@@ -2749,8 +2749,8 @@ class BioBoardTests(unittest.TestCase):
         assert board is not None
         self.assertTrue(board.title.startswith("2 · био ×2"), board.title)
 
-    def test_star_lock_hides_system_bio(self):
-        """Лок звезды (Destination.Body = 0) — не сводка биосистемы (есть лок ≠ био-планета)."""
+    def test_star_route_destination_shows_system_bio(self):
+        """Destination.Body = 0 (звезда / точка маршрута) — сводка био, не скрытие."""
         from edhud.model import FLAG_HAS_LAT_LONG
 
         state = GameState()
@@ -2771,7 +2771,52 @@ class BioBoardTests(unittest.TestCase):
             }
         )
         self.assertTrue(state.in_atmosphere)
-        self.assertIsNone(hudmodel.build_bio_board(state))
+        self.assertFalse(hudmodel._blocks_system_bio(state))
+        board = hudmodel.build_bio_board(state)
+        self.assertIsNotNone(board)
+        assert board is not None
+        self.assertEqual(board.title, "биосигналы ×6")
+
+    def test_fss_bio_with_route_star_destination_shows_board(self):
+        """FSS нашёл био, в Destination висит следующая звезда маршрута — панель всё равно есть."""
+        state = GameState()
+        state.system.name = "Test"
+        state.apply(
+            {
+                "event": "FSSBodySignals",
+                "BodyID": 1,
+                "BodyName": "Test 1",
+                "Signals": [{"Type": "Biological", "Count": 3}],
+            }
+        )
+        state.apply_status(
+            {
+                "Flags": 0,
+                "GuiFocus": 9,
+                "Destination": {"System": 2, "Body": 0, "Name": "Next Star"},
+            }
+        )
+        board = hudmodel.build_bio_board(state)
+        self.assertIsNotNone(board)
+        assert board is not None
+        self.assertIn("био", board.title.lower())
+
+    def test_lock_bio_planet_shows_card_even_with_prior_route(self):
+        """Лок био-планеты показывает её карточку."""
+        state = GameState()
+        self._icy(state, 1, 4)
+        second = self._icy(state, 2, 2)
+        second.name = "Test 2"
+        state.apply_status(
+            {
+                "Flags": 0,
+                "Destination": {"System": 1, "Body": 1, "Name": "Test 1"},
+            }
+        )
+        board = hudmodel.build_bio_board(state)
+        self.assertIsNotNone(board)
+        assert board is not None
+        self.assertTrue(board.title.startswith("1 · био ×4"), board.title)
 
     def test_carrier_lock_hides_system_bio(self):
         """Лок карриера — панель био скрыта, даже если Destination.Body указывает на био-тело."""

@@ -811,14 +811,6 @@ def _has_bio(body: Body) -> bool:
     return bool(body.bio_signals or body.genuses or body.organisms)
 
 
-def _has_destination_lock(state: GameState) -> bool:
-    """В Status есть цель Destination (планета, звезда, карриер, станция…)."""
-    status = state.status
-    if status.destination_body is not None:
-        return True
-    return bool((status.destination_name or "").strip())
-
-
 def _destination_is_carrier(state: GameState) -> bool:
     """Лок Fleet Carrier: имя = позывной (свой или шаблон XXX-XXX)."""
     name = (state.status.destination_name or "").strip()
@@ -851,12 +843,39 @@ def _destination_lock_body(state: GameState) -> Body | None:
     return body
 
 
+def _blocks_system_bio(state: GameState) -> bool:
+    """Скрыть сводку биосистемы: карриер, станция, планета без био.
+
+    Звезда / следующая точка маршрута (Destination.Body = 0) — НЕ блок:
+    у игры почти всегда есть такой Destination при активном маршруте.
+    """
+    if _destination_is_carrier(state):
+        return True
+    status = state.status
+    body_id = status.destination_body
+    if body_id is None or body_id == 0:
+        return False
+    locked = _destination_lock_body(state)
+    if locked is None:
+        # Body ≠ 0, но тела нет в системе — станция / чужой объект
+        return True
+    if _has_bio(locked):
+        return False
+    return True
+
+
 def _destination_bio_body(state: GameState, own: dict[int, Body]) -> Body | None:
     """Лок именно био-планеты. Звезда / карриер / станция → None."""
     locked = _destination_lock_body(state)
     if locked is None:
         return None
-    return own.get(locked.body_id)
+    found = own.get(locked.body_id)
+    if found is not None:
+        return found
+    # тело с локальными биосигналами, даже если словарь own ещё не собрали
+    if _has_bio(locked) and locked.signals_local:
+        return locked
+    return None
 
 
 def _hard_on_body(state: GameState) -> bool:
@@ -887,8 +906,8 @@ def _focus_bio_body(state: GameState) -> Body | None:
     • после взлёта ещё рядом с телом (BodyID+lat), или
     • открыт FSS (GuiFocus 9) и выбрана карточка тела.
 
-    Сняли лок / LeaveBody в космосе → все био системы (если Destination пуст).
-    Лок звезды, карриера, станции — не карточка планеты (панель скроет сводку).
+    Сняли лок / LeaveBody / лок звезды маршрута (Body 0) → сводка биосистемы.
+    Лок карриера / станции — не карточка планеты.
     BodyID+lat без лока и без «после взлёта» карточку одной планеты не держат.
     """
     status = state.status
@@ -903,7 +922,7 @@ def _focus_bio_body(state: GameState) -> Body | None:
     if not own:
         return None
 
-    # лок звезды / карриера — не фокус био-планеты
+    # лок звезды маршрута / карриера — не фокус одной био-планеты (сводка или скрытие)
     if status.destination_body == 0 or _destination_is_carrier(state):
         return None
 
@@ -1203,9 +1222,9 @@ def build_bio_board(state: GameState) -> BioBoard | None:
     На прыжке в другую систему окно закрывается и снова появляется после FSS,
     если в новой системе есть биология.
 
-    Сводка «био в системе» — только без лока Destination. Залочили планету с био —
-    её карточка; залочили карриер / звезду / станцию / планету без био — панель
-    скрыта (не чужие сигналы системы). F11 / force_system — снова сводка.
+    Сводка «био в системе» — без лока планеты/карриера (лок звезды маршрута OK).
+    Залочили планету с био — её карточка; карриер / станция / планета без био —
+    панель скрыта. F11 / force_system — снова сводка.
     """
     if state.bio_panel_suppressed():
         return None
@@ -1214,8 +1233,8 @@ def build_bio_board(state: GameState) -> BioBoard | None:
     # на поверхности без био — сводку системы не показываем
     if focus is None and _hard_on_body(state) and not force:
         return None
-    # любой лок Destination, кроме карточки био-планеты — не сводка системы
-    if focus is None and not force and _has_destination_lock(state):
+    # карриер / станция / планета без био — не подменяем чужой сводкой
+    if focus is None and not force and _blocks_system_bio(state):
         return None
     bodies = _own_bio_bodies(state)
     if not bodies and focus is None:
