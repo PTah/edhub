@@ -313,6 +313,21 @@ class CarrierRouteTab:
         )
         self.spansh.pack(side="left", padx=(4, 0))
 
+        # координаты из EDSM: по умолчанию считаем своими формулами
+        self.edsm_coords_var = tk.BooleanVar(value=False)
+        self.edsm_coords = tk.Checkbutton(
+            row2,
+            text=t("carrier.use_edsm"),
+            variable=self.edsm_coords_var,
+            bg=colors["bg"],
+            fg=colors["text"],
+            activebackground=colors["bg"],
+            activeforeground=colors["text"],
+            selectcolor=colors["panel"],
+            font=font,
+        )
+        self.edsm_coords.pack(side="left", padx=(4, 0))
+
         row3 = tk.Frame(self.frame, bg=colors["bg"])
         row3.pack(fill="x", pady=(0, 6))
         self._row3 = row3
@@ -428,6 +443,7 @@ class CarrierRouteTab:
                 "tritium_stored": (self.cargo_tritium.get() or "").strip(),
                 "calculate_starting_fuel": bool(self.calc_fuel_var.get()),
                 "use_spansh": bool(self.spansh_var.get()),
+                "use_edsm": bool(self.edsm_coords_var.get()),
             }
         )
         return payload
@@ -465,6 +481,8 @@ class CarrierRouteTab:
             self.calc_fuel_var.set(bool((data or {}).get("calculate_starting_fuel")))
         if "use_spansh" in (data or {}):
             self.spansh_var.set(bool((data or {}).get("use_spansh")))
+        if "use_edsm" in (data or {}):
+            self.edsm_coords_var.set(bool((data or {}).get("use_edsm")))
         hops = len(self._jumps)
         jumps = max(0, hops - 1)
         fuel_total = parsed.total_fuel
@@ -575,7 +593,7 @@ class CarrierRouteTab:
                 font=font,
             )
         self.load_btn.configure(disabledforeground=colors["muted"])
-        for check in (self.calc_fuel, self.spansh):
+        for check in (self.calc_fuel, self.spansh, self.edsm_coords):
             check.configure(
                 bg=colors["bg"],
                 fg=colors["text"],
@@ -596,6 +614,7 @@ class CarrierRouteTab:
         self.cargo_lbl.configure(text=t("carrier.cargo_tritium"))
         self.calc_fuel.configure(text=t("carrier.calc_fuel"))
         self.spansh.configure(text=t("carrier.use_spansh"))
+        self.edsm_coords.configure(text=t("carrier.use_edsm"))
         self.reverse_btn.configure(text=t("carrier.reverse"))
         self.calc_btn.configure(text=t("carrier.calc"))
         self.load_btn.configure(text=t("carrier.load"))
@@ -663,9 +682,10 @@ class CarrierRouteTab:
         if self._busy:
             return
         use_spansh = bool(self.spansh_var.get())
+        use_edsm = bool(self.edsm_coords_var.get())
         online = self.network_allowed() if self.network_allowed is not None else True
-        # точные координаты систем берём из EDSM: без сети маршрут считаем с запасом
-        if not online:
+        # свой расчёт работает и офлайн; сеть нужна только галочкам Spansh/EDSM
+        if (use_spansh or use_edsm) and not online:
             self.status.configure(text=t("carrier.offline"), fg=self.colors["warn"])
             if use_spansh:
                 return
@@ -715,7 +735,7 @@ class CarrierRouteTab:
                     source_id64=hints.get("source_id64"),
                     dest_pos=hints.get("dest_pos"),
                     dest_id64=hints.get("dest_id64"),
-                    online=online,
+                    use_edsm=use_edsm and online,
                     progress=lambda state: self.frame.after(
                         0, lambda s=state: self._set_progress(s)
                     ),

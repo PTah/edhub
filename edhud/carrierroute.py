@@ -438,16 +438,16 @@ def plot_carrier_route(
     source_id64: int | None = None,
     dest_pos: tuple[float, float, float] | None = None,
     dest_id64: int | None = None,
-    online: bool = True,
+    use_edsm: bool = False,
     timeout: float = 300.0,
     poll: float = 1.5,
     progress: Callable[[str], None] | None = None,
 ) -> CarrierRouteResult:
-    """Маршрут носителя: свой расчёт (по умолчанию) или Spansh — только явно.
+    """Маршрут носителя: свой расчёт по умолчанию; Spansh — только явно.
 
-    ``engine="local"`` не обращается к Spansh ни при каких ошибках: это наш
-    собственный расчёт. Spansh вызывается только при ``engine="spansh"``,
-    то есть когда в UI включена галочка «Через Spansh».
+    Свои формулы и свои координаты (журнал + кэш) — база. ``use_edsm=True``
+    (галочка в UI) разрешает уточнять координаты по EDSM. Spansh вызывается
+    только при ``engine="spansh"``.
     """
     mode = (engine or "local").strip().lower()
     if mode != "spansh":
@@ -464,7 +464,7 @@ def plot_carrier_route(
             source_id64=source_id64,
             dest_pos=dest_pos,
             dest_id64=dest_id64,
-            online=online,
+            use_edsm=use_edsm,
             progress=progress,
         )
     return plot_carrier_route_spansh(

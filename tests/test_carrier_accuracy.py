@@ -100,7 +100,7 @@ class CarrierJumpSafetyTests(unittest.TestCase):
             fuel_loaded=777,
             tritium_stored=0,
             calculate_starting_fuel=False,
-            online=False,
+            use_edsm=False,
         )
         self.assertGreaterEqual(len(result.jumps), 2)
         for jump in result.jumps[1:]:
@@ -111,7 +111,6 @@ class CarrierJumpSafetyTests(unittest.TestCase):
             )
 
     def test_local_engine_never_calls_spansh(self) -> None:
-        """Свой расчёт не должен ходить в Spansh даже при внутренней ошибке."""
         from unittest import mock
 
         from edhud import carrierroute
@@ -128,11 +127,59 @@ class CarrierJumpSafetyTests(unittest.TestCase):
                 "Colonia",
                 engine="local",
                 calculate_starting_fuel=True,
-                online=False,
+                use_edsm=False,
             )
         self.assertEqual(calls, [])
         self.assertGreaterEqual(len(result.jumps), 2)
 
+    def test_no_network_by_default(self) -> None:
+        """По умолчанию ни EDSM, ни Spansh: только свои формулы и локальный кэш."""
+        from unittest import mock
+
+        from edhud import carrierroute, syspos
+
+        with mock.patch.object(
+            syspos, "_edsm", side_effect=AssertionError("EDSM не должен зваться")
+        ), mock.patch.object(
+            carrierroute,
+            "plot_carrier_route_spansh",
+            side_effect=AssertionError("Spansh не должен зваться"),
+        ):
+            result = carrierroute.plot_carrier_route(
+                "Dryaa Prao CK-Z c16-6",
+                "Mynoaw HH-S d5-290",
+                engine="local",
+                calculate_starting_fuel=False,
+            )
+        self.assertGreaterEqual(len(result.jumps), 2)
+        for jump in result.jumps[1:]:
+            self.assertLess(jump.distance, carrierplot.MAX_JUMP_LY)
+
+    def test_edsm_only_when_requested(self) -> None:
+        """С галочкой EDSM сеть разрешена, но только для координат."""
+        from unittest import mock
+
+        from edhud import carrierroute, syspos
+
+        calls: list[list[str]] = []
+
+        def fake_edsm(names, *, timeout=12.0):
+            calls.append(list(names))
+            return {}
+
+        with mock.patch.object(syspos, "_edsm", side_effect=fake_edsm), mock.patch.object(
+            syspos, "_load", return_value={}
+        ), mock.patch.object(syspos, "_save", return_value=None):
+            carrierroute.plot_carrier_route(
+                "Dryaa Prao CK-Z c16-6",
+                "Mynoaw HH-S d5-290",
+                engine="local",
+                calculate_starting_fuel=False,
+                use_edsm=True,
+            )
+        self.assertTrue(calls, "с галочкой EDSM координаты должны запрашиваться")
+
 
 if __name__ == "__main__":
     unittest.main()
+

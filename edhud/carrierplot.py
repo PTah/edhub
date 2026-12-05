@@ -71,7 +71,7 @@ def resolve_system(
     *,
     hint_pos: tuple[float, float, float] | None = None,
     hint_id64: int | None = None,
-    online: bool = True,
+    use_edsm: bool = False,
 ) -> _Node:
     """Имя → узел с координатами (точные EDSM/кэш → подсказка → procgen)."""
     text = _normalize(name)
@@ -104,17 +104,16 @@ def resolve_system(
     except ValueError:
         address = int(hint_id64) if hint_id64 else None
 
-    if online:
-        pos, source = syspos.accurate_position(text, address)
-        if pos is not None:
-            # точные координаты только из журнала/кэша/EDSM; расчёт по id64 — всегда «примерно»
-            return _Node(
-                text,
-                pos,
-                address,
-                exact=source in ("edsm", "cache"),
-                mass_code=_mass_code(address),
-            )
+    # кэш координат (журнал игры и прошлые ответы) — всегда; EDSM — по галочке
+    pos, source = syspos.accurate_position(text, address, use_edsm=use_edsm)
+    if pos is not None:
+        return _Node(
+            text,
+            pos,
+            address,
+            exact=source in ("edsm", "cache"),
+            mass_code=_mass_code(address),
+        )
 
     if address is None:
         raise RuntimeError(
@@ -200,9 +199,9 @@ def _leg_limit(*nodes: _Node) -> float:
     return SAFE_JUMP_LY - _error_radius(*nodes)
 
 
-def _verified(nodes: list[_Node], *, online: bool, timeout: float = 12.0) -> None:
+def _verified(nodes: list[_Node], *, use_edsm: bool, timeout: float = 12.0) -> None:
     """Подтянуть точные координаты для узлов, где их ещё нет (один запрос на всех)."""
-    if not online:
+    if not use_edsm:
         return
     targets = [node for node in nodes if not node.exact]
     if not targets:
@@ -224,7 +223,7 @@ def _find_hop(
     end: _Node,
     used: set[str],
     *,
-    online: bool = True,
+    use_edsm: bool = False,
 ) -> _Node:
     """Следующая точка: как можно ближе к 500 ly от prev и ближе к финишу.
 
@@ -266,7 +265,7 @@ def _find_hop(
 
     # уточняем лучших по базе: точные координаты убирают запас целиком
     best = [cand for _score, cand in scored[:CANDIDATE_CHECKS]]
-    _verified(best, online=online)
+    _verified(best, use_edsm=use_edsm)
 
     # 1) сначала ищем кандидата, у которого запас позволяет максимальный прыжок
     fallback: _Node | None = None
@@ -292,7 +291,7 @@ def _build_path(
     start: _Node,
     end: _Node,
     *,
-    online: bool = True,
+    use_edsm: bool = False,
 ) -> list[_Node]:
     if start.name.casefold() == end.name.casefold():
         return [start]
@@ -300,7 +299,7 @@ def _build_path(
     used = {start.name.casefold()}
     guard = 0
     while math.dist(path[-1].pos, end.pos) > _leg_limit(path[-1], end) + 1e-6:
-        nxt = _find_hop(path[-1], end, used, online=online)
+        nxt = _find_hop(path[-1], end, used, use_edsm=use_edsm)
         if nxt.name.casefold() == end.name.casefold():
             break
         path.append(nxt)
@@ -312,19 +311,21 @@ def _build_path(
     return path
 
 
-def _refine_positions(nodes: list[_Node], timeout: float = 12.0) -> bool:
+def _refine_positions(
+    nodes: list[_Node], *, use_edsm: bool = False, timeout: float = 12.0
+) -> bool:
     """Уточняет координаты точек; True — если что-то изменилось."""
     before = [(node.pos, node.exact) for node in nodes]
-    _verified(nodes, online=True, timeout=timeout)
+    _verified(nodes, use_edsm=use_edsm, timeout=timeout)
     return any((node.pos, node.exact) != old for node, old in zip(nodes, before))
 
 
-def _split_leg(prev: _Node, node: _Node, *, online: bool = True) -> list[_Node]:
+def _split_leg(prev: _Node, node: _Node, *, use_edsm: bool = False) -> list[_Node]:
     """Промежуточные точки для плеча длиннее лимита."""
-    return _build_path(prev, node, online=online)[1:-1]
+    return _build_path(prev, node, use_edsm=use_edsm)[1:-1]
 
 
-def _repair_legs(nodes: list[_Node], *, online: bool = True) -> list[_Node]:
+def _repair_legs(nodes: list[_Node], *, use_edsm: bool = False) -> list[_Node]:
     """Дробит плечи длиннее лимита после уточнения координат.
 
     Точные позиции иногда ставят точку дальше 500 ly от соседа. Такое плечо
@@ -339,7 +340,7 @@ def _repair_legs(nodes: list[_Node], *, online: bool = True) -> list[_Node]:
                 out.append(node)
                 continue
             broken = True
-            for extra in _split_leg(prev, node, online=online):
+            for extra in _split_leg(prev, node, use_edsm=use_edsm):
                 out.append(extra)
             out.append(node)
         nodes = out
@@ -453,7 +454,7 @@ def plot_carrier_route_local(
     source_id64: int | None = None,
     dest_pos: tuple[float, float, float] | None = None,
     dest_id64: int | None = None,
-    online: bool = True,
+    use_edsm: bool = False,
     progress: Callable[[str], None] | None = None,
 ):
     """Локальный FC-маршрут. ``destinations`` — одна цель или список через запятую."""
@@ -471,22 +472,22 @@ def plot_carrier_route_local(
 
     if progress:
         progress("resolve")
-    start = resolve_system(start_name, hint_pos=source_pos, hint_id64=source_id64, online=online)
-    goals = [resolve_system(dests[0], hint_pos=dest_pos, hint_id64=dest_id64, online=online)]
+    start = resolve_system(start_name, hint_pos=source_pos, hint_id64=source_id64, use_edsm=use_edsm)
+    goals = [resolve_system(dests[0], hint_pos=dest_pos, hint_id64=dest_id64, use_edsm=use_edsm)]
     for extra in dests[1:]:
-        goals.append(resolve_system(extra, online=online))
+        goals.append(resolve_system(extra, use_edsm=use_edsm))
 
     if progress:
         progress("local")
     nodes = [start]
     for goal in goals:
-        chunk = _build_path(nodes[-1], goal, online=online)
+        chunk = _build_path(nodes[-1], goal, use_edsm=use_edsm)
         nodes.extend(chunk[1:])
-    if online:
+    if use_edsm:
         # первый проход режется осторожно (координаты по id64), затем уточняем
         # позиции из EDSM и дробим только те плечи, что вылезли за 500 ly
-        _refine_positions(nodes)
-        nodes = _repair_legs(nodes, online=online)
+        _refine_positions(nodes, use_edsm=True)
+        nodes = _repair_legs(nodes, use_edsm=True)
 
     jumps = _apply_fuel(
         nodes,
@@ -496,3 +497,4 @@ def plot_carrier_route_local(
         calculate_starting_fuel=calculate_starting_fuel,
     )
     return CarrierRouteResult(jumps=jumps, raw={"engine": "local", "max_jump": MAX_JUMP_LY})
+

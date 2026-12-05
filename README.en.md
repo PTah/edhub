@@ -49,11 +49,12 @@ session: 2 jumps · scan 120 Kcr · DSS 1.3 Mcr · bio ≈1.69 Mcr
   foreign Canonn points. Per-planet first footfall: `FF+` / `FF` from
   `WasFootfalled` in journal `Scan`. Bodies ranked by expected bio worth
   (min–max from criteria × signal count, ×5 if first footfall still free).
-* **System coordinates**: carrier and routes use exact XYZ from EDSM, cached on
-  disk (`%LOCALAPPDATA%\EliteDangerousHUD\system_xyz.json`); procgen placement
-  from id64 is only a fallback. Approximate placement is off by tens of ly for
-  some systems, so a "499.7 ly" jump may fail in-game (500 ly limit) — legs with
-  unverified coordinates are therefore planned with a safety margin.
+* **System coordinates**: carrier and routes use our own formulas by default —
+  journal data plus the local cache (`system_xyz.json`), **no external services**.
+  "Coordinates from EDSM" and "Via Spansh" are separate opt-in checkboxes (both
+  off by default). The `id64` placement is wrong for ~7 % of systems (up to
+  145 ly), so jumps are planned with a mass-code margin: 500 ly minus
+  12/25/50/100 ly for A/B/C/D, and never exactly 500.
 * **Fleet carrier route** (Carrier route tab): computed **locally** — own boxel
   graph (`carrierplot`) and own system coordinates (EDSM + on-disk cache,
   `system_xyz.json`); Spansh is used **only** when "Via Spansh" is ticked.

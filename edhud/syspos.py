@@ -61,8 +61,10 @@ def _key(name: str) -> str:
     return " ".join((name or "").split()).casefold()
 
 
-def lookup_many(names: list[str], *, timeout: float = 12.0) -> dict[str, tuple[float, float, float]]:
-    """Точные координаты из кэша, недостающие — из EDSM (одним-двумя запросами)."""
+def lookup_many(
+    names: list[str], *, use_edsm: bool = False, timeout: float = 12.0
+) -> dict[str, tuple[float, float, float]]:
+    """Координаты из кэша; недостающие — из EDSM только при ``use_edsm=True``."""
     wanted = []
     seen: set[str] = set()
     for name in names:
@@ -82,6 +84,9 @@ def lookup_many(names: list[str], *, timeout: float = 12.0) -> dict[str, tuple[f
             found[_key(name)] = (cached[0], cached[1], cached[2])
         else:
             missing.append(name)
+
+    if not use_edsm:
+        return found
 
     fetched = 0
     for start in range(0, len(missing), BATCH_SIZE):
@@ -127,12 +132,14 @@ def accurate_position(
     name: str,
     address: int | None = None,
     *,
+    use_edsm: bool = False,
     timeout: float = 12.0,
 ) -> tuple[tuple[float, float, float] | None, str]:
-    """Точные XYZ и происхождение: ``edsm`` | ``cache`` | ``procgen`` | ``approx`` | ``none``.
+    """Координаты и происхождение: ``edsm`` | ``cache`` | ``procgen`` | ``approx`` | ``none``.
 
-    ``procgen`` — позиция расчётом подтверждена (совпала со строгим проходом),
-    ``approx`` — посчитана с допущением о пустом родителе и может врать.
+    По умолчанию EDSM **не** спрашиваем: сначала кэш (журнал игры и прошлые
+    ответы EDSM), затем собственный расчёт по id64. ``use_edsm=True`` — галочка
+    «координаты из EDSM», тогда сеть разрешена и её ответ попадает в кэш.
     """
     key = _key(name)
     if not key:
@@ -141,8 +148,8 @@ def accurate_position(
     cached = cache.get(key)
     if cached:
         return (cached[0], cached[1], cached[2]), "cache"
-    remote = _edsm([name], timeout=timeout)
-    if key in {_key(k) for k in remote}:
+    if use_edsm:
+        remote = _edsm([name], timeout=timeout)
         for found_name, pos in remote.items():
             if _key(found_name) == key:
                 cache[key] = [pos[0], pos[1], pos[2]]
