@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Генерация встроенных звуков карриера (WAV, без внешних зависимостей).
 
-Свои сэмплы лучше любых заимствованных: нет проблем с лицензиями, файлы
-маленькие, а звук воспроизводится напрямую (winsound) без кодеков.
+prepare/arrive в репозитории уже заменены на bell.mp3 / applause.mp3
+(конвертация в mono 16-bit 44.1 kHz). Этот скрипт по умолчанию пишет только
+синтетические jump/cooldown; prepare/arrive — с флагом --synth-all.
 
     python tools/make_carrier_sounds.py
+    python tools/make_carrier_sounds.py --synth-all
 
 Пишет в `data/sounds/`:
   carrier_prepare.wav  — двойная корабельная склянка (готовится к прыжку)
@@ -160,14 +162,22 @@ def carrier_cooldown() -> list[float]:
     return out
 
 
-def main() -> None:
-    _write("carrier_prepare.wav", carrier_prepare())
+def main(argv: list[str] | None = None) -> None:
+    import sys
+
+    args = list(sys.argv[1:] if argv is None else argv)
+    synth_all = "--synth-all" in args
     _write("carrier_jump.wav", carrier_jump())
-    _write("carrier_arrive.wav", carrier_arrive())
     _write("carrier_cooldown.wav", carrier_cooldown())
+    if synth_all:
+        _write("carrier_prepare.wav", carrier_prepare())
+        _write("carrier_arrive.wav", carrier_arrive())
     for name in ("carrier_prepare", "carrier_jump", "carrier_arrive", "carrier_cooldown"):
         path = OUT / f"{name}.wav"
-        print(f"{path}  {path.stat().st_size / 1024:.0f} KB")
+        if path.is_file():
+            print(f"{path}  {path.stat().st_size / 1024:.0f} KB")
+        else:
+            print(f"{path}  MISSING")
 
 
 if __name__ == "__main__":
