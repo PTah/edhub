@@ -79,13 +79,62 @@ class CarrierJumpSafetyTests(unittest.TestCase):
         start = carrierplot._Node("A", (0.0, 0.0, 0.0), exact=True)
         guess = carrierplot._Node("B", (499.7, 0.0, 0.0), exact=False, mass_code=1)
         self.assertLess(carrierplot._leg_limit(start, guess), carrierplot.MAX_JUMP_LY)
+        self.assertFalse(carrierplot._can_jump(start, guess))
 
     def test_confirmed_leg_keeps_full_range_with_small_slack(self) -> None:
         a = carrierplot._Node("A", (0.0, 0.0, 0.0), exact=True)
-        b = carrierplot._Node("B", (499.9, 0.0, 0.0), exact=True)
+        b = carrierplot._Node("B", (498.5, 0.0, 0.0), exact=True)
         self.assertAlmostEqual(carrierplot._leg_limit(a, b), carrierplot.SAFE_JUMP_LY)
         # запас на подтверждённом плече — символический, не 40 ly
         self.assertGreater(carrierplot._leg_limit(a, b), carrierplot.MAX_JUMP_LY - 2.0)
+        self.assertTrue(carrierplot._can_jump(a, b))
+        # 499.5 уже за SAFE_JUMP_LY — даже с точными координатами не планируем
+        over = carrierplot._Node("C", (499.5, 0.0, 0.0), exact=True)
+        self.assertFalse(carrierplot._can_jump(a, over))
+
+    def test_boxel_allows_longer_than_fixed_mc_margin(self) -> None:
+        """Боксель mc=1 (20 ly) даёт запас меньше старых фиксированных 25 ly."""
+        from edhud import procgen
+
+        # реальная пара: старт точный, финиш — approx с id64 (Eord Prau VU-B b19-13)
+        start = carrierplot._Node(
+            "Moihia JH-B b33-3",
+            (6569.0, -144.09375, 20122.5),
+            address=7356070642969,
+            exact=True,
+            mass_code=1,
+        )
+        dest_id = 29341471360161
+        dest = carrierplot._Node(
+            "Eord Prau VU-B b19-13",
+            (6205.75, -127.375, 19819.03125),
+            address=dest_id,
+            exact=False,
+            mass_code=procgen.decode_id64(dest_id).mc,
+        )
+        # номинал ~473.6, игра показывает 478.78 — оба безопасны по бокселю
+        self.assertTrue(carrierplot._can_jump(start, dest))
+        self.assertGreater(carrierplot._leg_limit(start, dest), 474.0)
+        # худший угол бокселя всё ещё ≤ 499
+        self.assertLessEqual(carrierplot._max_distance(start, dest), carrierplot.SAFE_JUMP_LY)
+
+    def test_route_hops_are_not_all_identical(self) -> None:
+        """Регресс: раньше все плечи были ~473.6 из‑за фиксированного запаса mc=1."""
+        result = carrierplot.plot_carrier_route_local(
+            "Moihia JH-B b33-3",
+            "Colonia",
+            capacity_used=0,
+            fuel_loaded=1000,
+            tritium_stored=0,
+            calculate_starting_fuel=False,
+            source_pos=(6569.0, -144.09375, 20122.5),
+            use_edsm=False,
+        )
+        legs = [round(jump.distance, 1) for jump in result.jumps[1:] if jump.distance > 50]
+        self.assertGreaterEqual(len(legs), 5)
+        self.assertGreater(len(set(legs)), 3, f"слишком одинаковые плечи: {legs[:12]}")
+        # после правки должны появляться прыжки заметно длиннее старого потолка 474
+        self.assertTrue(any(leg > 480 for leg in legs), legs[:12])
 
     def test_never_plans_exactly_500(self) -> None:
         """«Ровно 500.0» в игре отказывает — планируем чуть короче."""

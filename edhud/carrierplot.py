@@ -182,9 +182,9 @@ def _candidate_systems(
 def _error_radius(*nodes: _Node) -> float:
     """Насколько может врать расчёт позиций этих узлов (ly).
 
-    Точные координаты (журнал/кэш/EDSM) не врут вовсе. Для расчётных берём
-    измеренный максимум ошибки по mass code: у крупных бокселей он до сотни ly,
-    и именно это раньше давало «499.7 ly», которые в игре оказывались 507.
+    Точные координаты (журнал/кэш/EDSM) не врут вовсе. Для расчётных без id64
+    берём измеренный максимум ошибки по mass code. Если id64 есть — лучше
+    считать по бокселю (`_max_distance`): система обязана лежать внутри него.
     """
     worst = 0.0
     for node in nodes:
@@ -194,9 +194,76 @@ def _error_radius(*nodes: _Node) -> float:
     return worst
 
 
+def _boxel_aabb(
+    node: _Node,
+) -> tuple[tuple[float, float, float], tuple[float, float, float]] | None:
+    """AABB бокселя системы по id64. None — точка (точные координаты) или неизвестно."""
+    if node.exact:
+        return None
+    address = node.address
+    if not address:
+        return None
+    try:
+        addr = procgen.decode_id64(int(address))
+    except (ValueError, TypeError):
+        return None
+    size = float(10 << addr.mc)
+    mins = (
+        addr.xb * size - _GALAXY_ORIGIN[0],
+        addr.yb * size - _GALAXY_ORIGIN[1],
+        addr.zb * size - _GALAXY_ORIGIN[2],
+    )
+    maxs = (mins[0] + size, mins[1] + size, mins[2] + size)
+    return mins, maxs
+
+
+def _region_points(node: _Node) -> list[tuple[float, float, float]]:
+    """Точки неопределённости: точная позиция или 8 углов бокселя / запасной куб."""
+    if node.exact:
+        return [node.pos]
+    box = _boxel_aabb(node)
+    if box is not None:
+        mins, maxs = box
+        return [
+            (mins[0] if ix == 0 else maxs[0], mins[1] if iy == 0 else maxs[1], mins[2] if iz == 0 else maxs[2])
+            for ix in (0, 1)
+            for iy in (0, 1)
+            for iz in (0, 1)
+        ]
+    radius = PROCGEN_ERROR_BY_MC.get(node.mass_code, PROCGEN_ERROR_MAX)
+    x, y, z = node.pos
+    return [
+        (x + dx * radius, y + dy * radius, z + dz * radius)
+        for dx in (-1.0, 1.0)
+        for dy in (-1.0, 1.0)
+        for dz in (-1.0, 1.0)
+    ]
+
+
+def _max_distance(a: _Node, b: _Node) -> float:
+    """Худшая (наибольшая) возможная истинная длина плеча с учётом бокселей."""
+    return max(math.dist(p, q) for p in _region_points(a) for q in _region_points(b))
+
+
 def _leg_limit(*nodes: _Node) -> float:
-    """Безопасная длина прыжка для этих узлов."""
+    """Безопасная номинальная длина прыжка для пары узлов.
+
+    Раньше из 499 всегда вычитали запас по mc (для mc=1 → 474), и все плечи
+    в таблице становились «473.6». Теперь: если известны боксели, запас =
+    насколько худший угол дальше номинала — часто это 5–20 ly, а не фиксированные 25.
+    """
+    if len(nodes) >= 2:
+        left, right = nodes[0], nodes[-1]
+        nominal = math.dist(left.pos, right.pos)
+        if nominal > 1e-9:
+            slack = max(0.0, _max_distance(left, right) - nominal)
+            return max(1.0, SAFE_JUMP_LY - slack)
     return SAFE_JUMP_LY - _error_radius(*nodes)
+
+
+def _can_jump(a: _Node, b: _Node) -> bool:
+    """Прыжок безопасен, даже если координаты врали в пределах бокселя."""
+    return _max_distance(a, b) <= SAFE_JUMP_LY + 1e-6
 
 
 def _verified(nodes: list[_Node], *, use_edsm: bool, timeout: float = 12.0) -> None:
@@ -232,12 +299,11 @@ def _find_hop(
     режем прыжок «на всякий случай»: цель — ровно тот максимум, что даёт игра.
     """
     remaining = math.dist(prev.pos, end.pos)
-    limit = _leg_limit(prev, end)
-    if remaining <= limit + 1e-6:
+    if _can_jump(prev, end):
         return end
 
-    # цель — конец прыжка максимально допустимой длины для этой пары
-    step = min(limit, remaining)
+    # цель — почти 500 ly, отсев по бокселю (`_can_jump`) отрежет опасные
+    step = min(SAFE_JUMP_LY - 0.5, remaining)
     ux = (end.pos[0] - prev.pos[0]) / remaining
     uy = (end.pos[1] - prev.pos[1]) / remaining
     uz = (end.pos[2] - prev.pos[2]) / remaining
@@ -267,18 +333,17 @@ def _find_hop(
     best = [cand for _score, cand in scored[:CANDIDATE_CHECKS]]
     _verified(best, use_edsm=use_edsm)
 
-    # 1) сначала ищем кандидата, у которого запас позволяет максимальный прыжок
+    # 1) безопасный по бокселю кандидат (худший угол ≤ 499 ly)
     fallback: _Node | None = None
     for _score, cand in scored:
         if math.dist(cand.pos, end.pos) >= remaining - 0.5:
             continue
-        hop = math.dist(prev.pos, cand.pos)
-        limit = _leg_limit(prev, cand)
-        if hop <= limit + 1e-6:
+        if _can_jump(prev, cand):
             return cand
+        hop = math.dist(prev.pos, cand.pos)
         if fallback is None and hop <= SAFE_JUMP_LY + 1e-6:
             fallback = cand
-    # 2) в запасе никого — берём самый длинный безопасный, лишь бы двигаться к цели
+    # 2) в запасе никого — берём самый длинный номинально безопасный
     if fallback is not None:
         return fallback
     for _score, cand in scored:
@@ -298,7 +363,7 @@ def _build_path(
     path = [start]
     used = {start.name.casefold()}
     guard = 0
-    while math.dist(path[-1].pos, end.pos) > _leg_limit(path[-1], end) + 1e-6:
+    while not _can_jump(path[-1], end):
         nxt = _find_hop(path[-1], end, used, use_edsm=use_edsm)
         if nxt.name.casefold() == end.name.casefold():
             break
@@ -336,7 +401,7 @@ def _repair_legs(nodes: list[_Node], *, use_edsm: bool = False) -> list[_Node]:
         broken = False
         for node in nodes[1:]:
             prev = out[-1]
-            if math.dist(prev.pos, node.pos) <= _leg_limit(prev, node) + 1e-6:
+            if _can_jump(prev, node):
                 out.append(node)
                 continue
             broken = True
@@ -404,10 +469,12 @@ def _apply_fuel(
                     address=node.address,
                     star_pos=node.pos,
                     is_destination=False,
+                    approx=False,
                 )
             )
             continue
-        leg = math.dist(nodes[index - 1].pos, node.pos)
+        prev = nodes[index - 1]
+        leg = math.dist(prev.pos, node.pos)
         cost = float(jump_tritium_cost(leg, used, tank))
         must = False
         restock = 0.0
@@ -434,6 +501,7 @@ def _apply_fuel(
                 address=node.address,
                 star_pos=node.pos,
                 is_destination=index == len(nodes) - 1,
+                approx=not (prev.exact and node.exact),
             )
         )
     if jumps:

@@ -806,13 +806,20 @@ class CarrierRouteTab:
                 tags.append("restock")
             elif jump.is_destination:
                 tags.append("dest")
+            if jump.distance:
+                # ≈ — координаты хотя бы одного конца плеча приблизительные (procgen)
+                leg = f"≈{jump.distance:.1f}" if jump.approx else f"{jump.distance:.1f}"
+            else:
+                leg = "—"
+            if jump.approx:
+                notes.append(t("carrier.note_approx"))
             self.tree.insert(
                 "",
                 "end",
                 values=(
                     str(index),
                     jump.name,
-                    f"{jump.distance:.1f}" if jump.distance else "—",
+                    leg,
                     f"{jump.fuel_used:.0f}" if jump.fuel_used else "—",
                     f"{jump.fuel_in_tank:.0f}" if jump.fuel_in_tank else "—",
                     restock,

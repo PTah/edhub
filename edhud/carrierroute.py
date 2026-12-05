@@ -47,6 +47,8 @@ class CarrierJump:
     is_destination: bool = False
     address: int | None = None
     star_pos: tuple[float, float, float] | None = None
+    # True — координаты хотя бы одного конца плеча приблизительные (procgen)
+    approx: bool = False
 
     @classmethod
     def from_raw(cls, raw: dict) -> "CarrierJump | None":
@@ -73,6 +75,7 @@ class CarrierJump:
             is_destination=bool(int(raw.get("is_desired_destination") or 0)),
             address=address,
             star_pos=pos,
+            approx=bool(raw.get("approx")),
         )
 
     def to_dict(self) -> dict:
@@ -86,6 +89,7 @@ class CarrierJump:
             "restock_amount": self.restock_amount,
             "has_icy_ring": bool(self.has_icy_ring),
             "is_desired_destination": 1 if self.is_destination else 0,
+            "approx": bool(self.approx),
         }
         if self.address is not None:
             data["id64"] = self.address
