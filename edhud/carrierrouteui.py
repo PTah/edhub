@@ -180,6 +180,9 @@ class CarrierRouteTab:
         self._dest_touched = False
         self._fuel_touched = False
         self._used_touched = False
+        # последнее значение из журнала: при прыжке/донате поле бака обновляем сами
+        self._last_carrier_fuel: float | None = None
+        self._last_carrier_used: float | None = None
         self._completed = False
 
         self.frame = ttk.Frame(parent, style="ED.TFrame", padding=8)
@@ -549,12 +552,26 @@ class CarrierRouteTab:
         if source and (force or not (self.source.get() or "").strip()):
             self.source.delete(0, "end")
             self.source.insert(0, source)
-        if not self._fuel_touched and carrier.fuel_level is not None:
-            self.fuel.delete(0, "end")
-            self.fuel.insert(0, f"{float(carrier.fuel_level):g}")
-        if not self._used_touched and carrier.cargo_used is not None:
-            self.used.delete(0, "end")
-            self.used.insert(0, f"{float(carrier.cargo_used):g}")
+        # бак и загрузка: всегда подтягиваем, когда журнал дал новое значение
+        # (прыжок списал тритий / CarrierDepositFuel / CarrierStats)
+        if carrier.fuel_level is not None:
+            level = float(carrier.fuel_level)
+            if force or self._last_carrier_fuel != level:
+                self._last_carrier_fuel = level
+                self._fuel_touched = False
+                self.fuel.delete(0, "end")
+                self.fuel.insert(0, f"{level:g}")
+            elif not self._fuel_touched and not (self.fuel.get() or "").strip():
+                self.fuel.insert(0, f"{level:g}")
+        if carrier.cargo_used is not None:
+            used = float(carrier.cargo_used)
+            if force or self._last_carrier_used != used:
+                self._last_carrier_used = used
+                self._used_touched = False
+                self.used.delete(0, "end")
+                self.used.insert(0, f"{used:g}")
+            elif not self._used_touched and not (self.used.get() or "").strip():
+                self.used.insert(0, f"{used:g}")
 
     # -------------------------------------------------------------- theme
     def paint(self) -> None:

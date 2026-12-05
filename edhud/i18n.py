@@ -532,18 +532,26 @@ _STRINGS: dict[str, dict[str, str]] = {
         "carrier.source": "Старт",
         "carrier.dest": "Куда",
         "carrier.reverse": "↔",
-        "carrier.used": "Занято, т",
-        "carrier.fuel": "Тритий в баке, т",
+        "carrier.used": "Загрузка трюма, т",
+        "carrier.fuel": "Бак трития, т",
         "carrier.cargo_tritium": "Тритий в трюме, т",
         "carrier.calc_fuel": "Посчитать нужный тритий",
         "carrier.use_spansh": "Через Spansh",
         "carrier.use_edsm": "Координаты из EDSM",
         "carrier.calc": "Рассчитать",
         "carrier.load": "В маршрут",
-        "carrier.hint": "Маршрут флотоносца считается нашими формулами, без внешних сервисов: старт → куда → Рассчитать → «В маршрут». «Координаты из EDSM» и «Через Spansh» — только по галочке. «≈» у дистанции — координаты приблизительные (система ещё не в журнале/EDSM), в игре может отличаться на несколько ly. Двойной клик копирует систему. Несколько целей — через запятую.",
+        "carrier.hint": (
+            "Маршрут флотоносца: старт → куда → Рассчитать → «В маршрут».\n"
+            "«Загрузка трюма» — занятая ёмкость (груз/корабли/модули) для расхода трития "
+            "(вместе с базовой массой FC 25 000 т и баком).\n"
+            "«Бак трития» — топливо в баке (сам обновляется после прыжка и доната); "
+            "«Тритий в трюме» — запас для дозаправок по пути.\n"
+            "«Координаты из EDSM» и «Через Spansh» — только по галочке. "
+            "«≈» у дистанции — приблизительные координаты. Двойной клик копирует систему."
+        ),
         "carrier.need_source": "укажите систему старта носителя",
         "carrier.need_dest": "укажите систему назначения",
-        "carrier.bad_number": "проверьте числа: занято / тритий",
+        "carrier.bad_number": "проверьте числа: загрузка / бак / тритий в трюме",
         "carrier.fuel_cap": "бак трития максимум {max} т",
         "carrier.offline": "сеть выключена в настройках",
         "carrier.searching": "считаю маршрут носителя…",
@@ -1125,18 +1133,26 @@ _STRINGS: dict[str, dict[str, str]] = {
         "carrier.source": "Source",
         "carrier.dest": "Destination",
         "carrier.reverse": "↔",
-        "carrier.used": "Used, t",
-        "carrier.fuel": "Tritium in tank, t",
+        "carrier.used": "Cargo used, t",
+        "carrier.fuel": "Tritium tank, t",
         "carrier.cargo_tritium": "Tritium in cargo, t",
         "carrier.calc_fuel": "Determine tritium requirements",
         "carrier.use_spansh": "Via Spansh",
         "carrier.use_edsm": "Coordinates from EDSM",
         "carrier.calc": "Calculate",
         "carrier.load": "To route",
-        "carrier.hint": "Fleet carrier route is computed with our own formulas, no external services: source → destination → Calculate → “To route”. “Coordinates from EDSM” and “Via Spansh” only when ticked. “≈” on a distance means approximate coords (system not yet in the journal/EDSM); in-game it may differ by a few ly. Double-click copies the system. Multiple destinations — comma-separated.",
+        "carrier.hint": (
+            "Fleet carrier route: source → destination → Calculate → “To route”.\n"
+            "“Cargo used” is occupied capacity (cargo/ships/modules) for tritium cost "
+            "(with the FC base mass of 25,000 t and the tank).\n"
+            "“Tritium tank” is fuel in the carrier tank (updates after jumps/deposits); "
+            "“Tritium in cargo” is reserve for restocks along the way.\n"
+            "“Coordinates from EDSM” and “Via Spansh” only when ticked. "
+            "“≈” on a distance means approximate coords. Double-click copies the system."
+        ),
         "carrier.need_source": "enter the carrier source system",
         "carrier.need_dest": "enter the destination system",
-        "carrier.bad_number": "check the numbers: used capacity / tritium",
+        "carrier.bad_number": "check the numbers: cargo used / tank / tritium in cargo",
         "carrier.fuel_cap": "tritium tank max is {max} t",
         "carrier.offline": "network is disabled in settings",
         "carrier.searching": "plotting carrier route…",

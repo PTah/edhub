@@ -240,6 +240,30 @@ class CarrierRouteTabTests(unittest.TestCase):
         self.assertTrue(hasattr(w.carrier_tab, "_copy_tip"))
         self.assertEqual(t("carrier.copy_tip"), "Двойной клик — копирование системы в буфер")
 
+    def test_fuel_field_follows_jump_and_deposit(self) -> None:
+        """Бак трития в Carrier route сам обновляется после списания/доната."""
+        w = self.window
+        w.update_state(self.state)
+        w.nb.select(w.tab_carrier)
+        w.win.update()
+        w._on_tab_changed()
+        self.assertEqual(w.carrier_tab.fuel.get(), "850")
+
+        # ручной ввод не должен мешать последующему обновлению из журнала
+        w.carrier_tab.fuel.delete(0, "end")
+        w.carrier_tab.fuel.insert(0, "999")
+        w.carrier_tab._mark_fuel()
+        self.assertTrue(w.carrier_tab._fuel_touched)
+
+        self.state.carrier.fuel_level = 777.0  # прыжок списал / донат
+        w.update_state(self.state)
+        self.assertEqual(w.carrier_tab.fuel.get(), "777")
+        self.assertFalse(w.carrier_tab._fuel_touched)
+
+        self.state.carrier.fuel_level = 900.0  # CarrierDepositFuel
+        w.update_state(self.state)
+        self.assertEqual(w.carrier_tab.fuel.get(), "900")
+
     def test_column_widths_from_config(self) -> None:
         import tkinter as tk
 
