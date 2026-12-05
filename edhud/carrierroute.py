@@ -438,6 +438,7 @@ def plot_carrier_route(
     source_id64: int | None = None,
     dest_pos: tuple[float, float, float] | None = None,
     dest_id64: int | None = None,
+    online: bool = True,
     timeout: float = 300.0,
     poll: float = 1.5,
     progress: Callable[[str], None] | None = None,
@@ -459,6 +460,7 @@ def plot_carrier_route(
                 source_id64=source_id64,
                 dest_pos=dest_pos,
                 dest_id64=dest_id64,
+                online=online,
                 progress=progress,
             )
         except Exception:

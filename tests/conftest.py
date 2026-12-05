@@ -62,3 +62,60 @@ def _retrying_init(self, *args, **kwargs):  # type: ignore[no-untyped-def]
 
 
 tkinter.Tk.__init__ = _retrying_init  # type: ignore[method-assign]
+
+
+# --- окна тестов не должны всплывать поверх игры -------------------------
+# Тесты и сборка создают десятки Tk-окон. Даже `withdraw()` на корне не мешает
+# `Toplevel` (MainWindow, панель био, настройки) показаться на экране: они
+# поднимаются сами. Поэтому любое показанное окно делаем ПОЛНОСТЬЮ ПРОЗРАЧНЫМ и
+# не topmost: оно остаётся mapped (тесты геометрии работают), но на экране его
+# не видно и оно не забирает фокус. `EDHUD_TEST_SHOW_WINDOWS=1` отключает это.
+_SHOW_WINDOWS = os.environ.get("EDHUD_TEST_SHOW_WINDOWS") == "1"
+_toplevel_init = tkinter.Toplevel.__init__
+_orig_deiconify = tkinter.Toplevel.deiconify
+_orig_lift = tkinter.Toplevel.lift
+_orig_focus_force = tkinter.Toplevel.focus_force
+
+
+def _hide_visually(win) -> None:  # type: ignore[no-untyped-def]
+    if _SHOW_WINDOWS:
+        return
+    try:
+        win.attributes("-alpha", 0.0)
+    except tkinter.TclError:
+        pass
+    try:
+        win.attributes("-topmost", False)
+    except tkinter.TclError:
+        pass
+
+
+def _hidden_toplevel_init(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+    _toplevel_init(self, *args, **kwargs)
+    _hide_visually(self)
+
+
+def _quiet_deiconify(self):  # type: ignore[no-untyped-def]
+    _hide_visually(self)
+    result = _orig_deiconify(self)
+    _hide_visually(self)
+    return result
+
+
+def _quiet_lift(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+    if _SHOW_WINDOWS:
+        return _orig_lift(self, *args, **kwargs)
+    _hide_visually(self)
+    return None
+
+
+def _quiet_focus_force(self):  # type: ignore[no-untyped-def]
+    if _SHOW_WINDOWS:
+        return _orig_focus_force(self)
+    return None
+
+
+tkinter.Toplevel.__init__ = _hidden_toplevel_init  # type: ignore[method-assign]
+tkinter.Toplevel.deiconify = _quiet_deiconify  # type: ignore[method-assign]
+tkinter.Toplevel.lift = _quiet_lift  # type: ignore[method-assign]
+tkinter.Toplevel.focus_force = _quiet_focus_force  # type: ignore[method-assign]

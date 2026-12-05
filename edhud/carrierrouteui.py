@@ -663,9 +663,12 @@ class CarrierRouteTab:
         if self._busy:
             return
         use_spansh = bool(self.spansh_var.get())
-        if use_spansh and self.network_allowed is not None and not self.network_allowed():
+        online = self.network_allowed() if self.network_allowed is not None else True
+        # точные координаты систем берём из EDSM: без сети маршрут считаем с запасом
+        if not online:
             self.status.configure(text=t("carrier.offline"), fg=self.colors["warn"])
-            return
+            if use_spansh:
+                return
         source = (self.source.get() or "").strip()
         dest = (self.dest.get() or "").strip()
         if not source:
@@ -712,6 +715,7 @@ class CarrierRouteTab:
                     source_id64=hints.get("source_id64"),
                     dest_pos=hints.get("dest_pos"),
                     dest_id64=hints.get("dest_id64"),
+                    online=online,
                     progress=lambda state: self.frame.after(
                         0, lambda s=state: self._set_progress(s)
                     ),

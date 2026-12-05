@@ -20,7 +20,7 @@ from typing import Any
 
 from .i18n import t
 
-from . import codex, galaxy
+from . import codex, galaxy, syspos
 from .carrier import CARRIER_JUMP_COOLDOWN_SEC, jump_tritium_cost, space_usage_used
 from .mining import format_hotspots, format_hotspots_tip  # noqa: F401 — re-export
 from .mining import ring_density as mining_ring_density
@@ -1345,6 +1345,12 @@ class GameState:
         if isinstance(pos, (list, tuple)) and len(pos) == 3:
             self.system.star_pos = (float(pos[0]), float(pos[1]), float(pos[2]))
             self._remember_star(self.system.address, self.system.name, self.system.star_pos)
+            # точные координаты из журнала — в кэш, чтобы маршрут носителя их не пересчитывал
+            if self.system.name:
+                try:
+                    syspos.remember(self.system.name, self.system.star_pos)
+                except Exception:
+                    pass
         if e.get("Population") is not None:
             self.system.population = e.get("Population")
         if e.get("FuelLevel") is not None:

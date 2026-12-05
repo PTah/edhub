@@ -2,7 +2,9 @@
 
 Прыжок носителя ≤ 500 ly. Промежуточные точки — реальные процедурные
 системы (ED-Procgen_ID64-XYZ): имя можно вставить в карту галактики.
-Тритий — ``carrier.jump_tritium_cost``.
+Координаты — **точные** из EDSM (`syspos`, кэш на диске), а не расчётные:
+placement внутри бокселя в части систем ошибается на десятки ly, и тогда
+«499.7 ly» в игре оказывается 507 ly. Тритий — ``carrier.jump_tritium_cost``.
 """
 from __future__ import annotations
 
@@ -10,12 +12,16 @@ import math
 from dataclasses import dataclass
 from typing import Callable
 
-from . import galaxy, procgen
+from . import galaxy, procgen, syspos
 from .carrier import jump_tritium_cost
 
 MAX_FUEL_TANK = 1000.0
 MAX_JUMP_LY = 500.0
 SAFE_JUMP_LY = 495.0
+# Запас для систем, чьих точных координат нет ни в EDSM, ни в кэше: считаем по
+# id64, а он может врать на десятки ly. Такой прыжок планируем заметно короче,
+# чтобы в игре он точно прошёл.
+UNVERIFIED_MARGIN_LY = 40.0
 _GALAXY_ORIGIN = (49985.0, 40985.0, 24105.0)
 
 # рукописные/permit-системы: имя → (x,y,z[, id64])
@@ -31,6 +37,8 @@ class _Node:
     name: str
     pos: tuple[float, float, float]
     address: int | None = None
+    # координаты проверены по базе (EDSM/кэш/журнал), а не посчитаны по id64
+    exact: bool = False
 
 
 def _normalize(name: str) -> str:
@@ -47,38 +55,52 @@ def resolve_system(
     *,
     hint_pos: tuple[float, float, float] | None = None,
     hint_id64: int | None = None,
+    online: bool = True,
 ) -> _Node:
-    """Имя → узел с координатами (procgen / подсказка / известные системы)."""
+    """Имя → узел с координатами (точные EDSM/кэш → подсказка → procgen)."""
     text = _normalize(name)
     if not text:
         raise RuntimeError("пустое имя системы")
     key = text.casefold()
 
-    if hint_id64:
-        pos = galaxy.id64_position(hint_id64) or hint_pos
-        if pos is not None:
-            try:
-                text = procgen.procedural_name(int(hint_id64))
-            except (ValueError, OSError):
-                pass
-            return _Node(text, (float(pos[0]), float(pos[1]), float(pos[2])), int(hint_id64))
-
     if key in KNOWN_POS:
         x, y, z, addr = KNOWN_POS[key]
-        return _Node(text, (x, y, z), addr)
+        return _Node(text, (x, y, z), addr, exact=True)
 
+    if hint_id64:
+        try:
+            text = procgen.procedural_name(int(hint_id64))
+        except (ValueError, OSError):
+            pass
+
+    if hint_pos is not None:
+        # координаты пришли из журнала игры / Spansh — они точные
+        return _Node(
+            text,
+            (float(hint_pos[0]), float(hint_pos[1]), float(hint_pos[2])),
+            int(hint_id64) if hint_id64 else None,
+            exact=True,
+        )
+
+    address: int | None = None
     try:
-        id64 = procgen.name_to_id64(text)
-    except ValueError as exc:
-        if hint_pos is not None:
-            return _Node(text, (float(hint_pos[0]), float(hint_pos[1]), float(hint_pos[2])), None)
+        address = int(procgen.name_to_id64(text))
+    except ValueError:
+        address = int(hint_id64) if hint_id64 else None
+
+    if online:
+        pos, source = syspos.accurate_position(text, address)
+        if pos is not None:
+            return _Node(text, pos, address, exact=source in ("edsm", "cache"))
+
+    if address is None:
         raise RuntimeError(
             f"нет координат для «{text}» — укажите процедурное имя или систему с известной позицией"
-        ) from exc
-    pos = galaxy.id64_position(id64)
+        )
+    pos = galaxy.id64_position(address)
     if pos is None:
         raise RuntimeError(f"не удалось получить XYZ для «{text}»")
-    return _Node(text, (float(pos[0]), float(pos[1]), float(pos[2])), int(id64))
+    return _Node(text, (float(pos[0]), float(pos[1]), float(pos[2])), address, exact=False)
 
 
 def _candidate_systems(
@@ -120,51 +142,111 @@ def _candidate_systems(
     return found
 
 
-def _find_hop(prev: _Node, end: _Node, used: set[str]) -> _Node:
-    """Следующая точка: ≤500 ly от prev, ближе к финишу."""
+def _leg_limit(a: _Node, b: _Node, margin: float = UNVERIFIED_MARGIN_LY) -> float:
+    """Лимит для плеча: только если ОБА конца проверены — 500 ly, иначе с запасом.
+
+    Позиция по id64 может врать на десятки ly (вплоть до «499.7 → 507»),
+    поэтому непроверенный конец требует укороченного прыжка.
+    """
+    if margin <= 0:
+        return MAX_JUMP_LY
+    if a.exact and b.exact:
+        return MAX_JUMP_LY
+    return MAX_JUMP_LY - margin
+
+
+def _max_leg(prev: _Node, end: _Node | None = None, margin: float = UNVERIFIED_MARGIN_LY) -> float:
+    """Разрешённая длина прыжка из точки (сколько ещё можно пролететь)."""
+    del end
+    if prev.exact:
+        return MAX_JUMP_LY
+    # от неточной точки следующий конец тоже неточный — держим запас
+    return MAX_JUMP_LY - margin
+
+
+def _find_hop(
+    prev: _Node,
+    end: _Node,
+    used: set[str],
+    *,
+    online: bool = True,
+    margin: float = UNVERIFIED_MARGIN_LY,
+) -> _Node:
+    """Следующая точка: в пределах прыжка от prev, ближе к финишу.
+
+    Кандидаты считаются по id64 (приблизительно), поэтому финалистов
+    проверяем по точным координатам из EDSM/кэша: берём несколько лучших и
+    оставляем первый, который реально проходит по 500 ly.
+    """
     remaining = math.dist(prev.pos, end.pos)
-    if remaining <= MAX_JUMP_LY + 1e-6:
+    limit = _leg_limit(prev, end, margin)
+    if remaining <= limit + 1e-6:
         return end
 
-    step = min(SAFE_JUMP_LY, remaining)
+    step = min(SAFE_JUMP_LY, limit, remaining)
     ux = (end.pos[0] - prev.pos[0]) / remaining
     uy = (end.pos[1] - prev.pos[1]) / remaining
     uz = (end.pos[2] - prev.pos[2]) / remaining
     ideal = (prev.pos[0] + ux * step, prev.pos[1] + uy * step, prev.pos[2] + uz * step)
 
-    best: _Node | None = None
-    best_key: tuple[float, float, float] | None = None
+    scored: list[tuple[tuple[float, float, float], _Node]] = []
     for cand in _candidate_systems(ideal):
         key = cand.name.casefold()
         if key in used or key == prev.name.casefold():
             continue
         hop = math.dist(prev.pos, cand.pos)
-        if hop < 5.0 or hop > MAX_JUMP_LY:
+        if hop < 5.0 or hop > limit + 1e-6:
             continue
         left = math.dist(cand.pos, end.pos)
         if left >= remaining - 0.5:
             continue
         # меньше остаток до цели, ближе к идеальной точке, длиннее прыжок (меньше точек)
-        score = (left, math.dist(cand.pos, ideal), -hop)
-        if best is None or best_key is None or score < best_key:
-            best = cand
-            best_key = score
-    if best is None:
+        scored.append(((left, math.dist(cand.pos, ideal), -hop), cand))
+    if not scored:
         raise RuntimeError(
             f"не нашли промежуточную систему от «{prev.name}» к «{end.name}» "
             f"(осталось {remaining:.0f} ly)"
         )
-    return best
+    scored.sort(key=lambda item: item[0])
+
+    # финалистов проверяем по точным координатам — id64 ошибается на десятки ly
+    finalists = [cand for _score, cand in scored[:10]]
+    if online:
+        try:
+            found = syspos.lookup_many([cand.name for cand in finalists])
+        except Exception:
+            found = {}
+        for cand in finalists:
+            pos = found.get(" ".join(cand.name.split()).casefold())
+            if pos is None:
+                continue
+            cand.pos = (float(pos[0]), float(pos[1]), float(pos[2]))
+            cand.exact = True
+
+    for _score, cand in scored[:10]:
+        if math.dist(prev.pos, cand.pos) > limit + 1e-6:
+            continue
+        if math.dist(cand.pos, end.pos) >= remaining - 0.5:
+            continue
+        return cand
+    # никто из точных не подошёл — отдаём лучшего по расчёту (пересчитаем позже)
+    return scored[0][1]
 
 
-def _build_path(start: _Node, end: _Node) -> list[_Node]:
+def _build_path(
+    start: _Node,
+    end: _Node,
+    *,
+    online: bool = True,
+    margin: float = UNVERIFIED_MARGIN_LY,
+) -> list[_Node]:
     if start.name.casefold() == end.name.casefold():
         return [start]
     path = [start]
     used = {start.name.casefold()}
     guard = 0
-    while math.dist(path[-1].pos, end.pos) > MAX_JUMP_LY + 1e-6:
-        nxt = _find_hop(path[-1], end, used)
+    while math.dist(path[-1].pos, end.pos) > _leg_limit(path[-1], end, margin) + 1e-6:
+        nxt = _find_hop(path[-1], end, used, online=online, margin=margin)
         if nxt.name.casefold() == end.name.casefold():
             break
         path.append(nxt)
@@ -174,6 +256,65 @@ def _build_path(start: _Node, end: _Node) -> list[_Node]:
             raise RuntimeError("маршрут слишком длинный или зациклился")
     path.append(end)
     return path
+
+
+def _refine_positions(nodes: list[_Node], timeout: float = 12.0) -> bool:
+    """Заменяет расчётные координаты точек на точные из EDSM/кэша.
+
+    Возвращает True, если хоть одна позиция уточнилась (тогда проверку 500 ly
+    надо повторить по точным координатам).
+    """
+    targets = [node for node in nodes if not node.exact]
+    if not targets:
+        return False
+    try:
+        found = syspos.lookup_many([node.name for node in targets], timeout=timeout)
+    except Exception:
+        return False
+    changed = False
+    for node in targets:
+        pos = found.get(" ".join(node.name.split()).casefold())
+        if pos is None:
+            continue
+        node.pos = (float(pos[0]), float(pos[1]), float(pos[2]))
+        node.exact = True
+        changed = True
+    return changed
+
+
+def _split_leg(prev: _Node, node: _Node, *, online: bool = True) -> list[_Node]:
+    """Промежуточные точки для плеча длиннее лимита.
+
+    Запас сохраняем: если хоть один конец непроверен, его позиция врёт.
+    """
+    return _build_path(prev, node, online=online, margin=UNVERIFIED_MARGIN_LY)[1:-1]
+
+
+def _repair_legs(nodes: list[_Node], *, online: bool = True) -> list[_Node]:
+    """Дробит плечи длиннее лимита после уточнения координат.
+
+    Точные позиции иногда ставят точку дальше 500 ly от соседа. Такое плечо
+    режется заново — уже с полным лимитом (координаты новых точек тоже
+    уточняются на следующей итерации).
+    """
+    for _ in range(6):
+        out: list[_Node] = [nodes[0]]
+        broken = False
+        for node in nodes[1:]:
+            prev = out[-1]
+            if math.dist(prev.pos, node.pos) <= _leg_limit(prev, node) + 1e-6:
+                out.append(node)
+                continue
+            broken = True
+            for extra in _split_leg(prev, node, online=online):
+                out.append(extra)
+            out.append(node)
+        nodes = out
+        if not broken:
+            break
+        if not _refine_positions(nodes):
+            break
+    return nodes
 
 
 def _destinations_list(destinations: str | list[str]) -> list[str]:
@@ -279,6 +420,7 @@ def plot_carrier_route_local(
     source_id64: int | None = None,
     dest_pos: tuple[float, float, float] | None = None,
     dest_id64: int | None = None,
+    online: bool = True,
     progress: Callable[[str], None] | None = None,
 ):
     """Локальный FC-маршрут. ``destinations`` — одна цель или список через запятую."""
@@ -296,17 +438,22 @@ def plot_carrier_route_local(
 
     if progress:
         progress("resolve")
-    start = resolve_system(start_name, hint_pos=source_pos, hint_id64=source_id64)
-    goals = [resolve_system(dests[0], hint_pos=dest_pos, hint_id64=dest_id64)]
+    start = resolve_system(start_name, hint_pos=source_pos, hint_id64=source_id64, online=online)
+    goals = [resolve_system(dests[0], hint_pos=dest_pos, hint_id64=dest_id64, online=online)]
     for extra in dests[1:]:
-        goals.append(resolve_system(extra))
+        goals.append(resolve_system(extra, online=online))
 
     if progress:
         progress("local")
     nodes = [start]
     for goal in goals:
-        chunk = _build_path(nodes[-1], goal)
+        chunk = _build_path(nodes[-1], goal, online=online)
         nodes.extend(chunk[1:])
+    if online:
+        # первый проход режется осторожно (координаты по id64), затем уточняем
+        # позиции из EDSM и дробим только те плечи, что вылезли за 500 ly
+        _refine_positions(nodes)
+        nodes = _repair_legs(nodes, online=online)
 
     jumps = _apply_fuel(
         nodes,
