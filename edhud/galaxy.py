@@ -72,30 +72,29 @@ def id64_position(
     (ED-Procgen); если placement неразрешимо — центр бокселя. Нужно для систем
     без EDSM/Spansh (прыжок карриера, целина).
     """
+    return id64_position_kind(address, exact=exact)[0]
+
+
+def id64_position_kind(
+    address: int | None,
+    *,
+    exact: bool = True,
+) -> tuple[tuple[float, float, float] | None, str]:
+    """(xyz, kind): kind = ``approx`` | ``boxel`` | ``none``.
+
+    ``approx`` — placement посчитан по id64; он ошибается на ~7 % систем
+    (ошибки до 145 ly), поэтому для маршрутов берётся запас по mass code.
+    """
     try:
         value = int(address)  # type: ignore[arg-type]
     except (TypeError, ValueError):
-        return None
+        return None, "none"
     if value <= 0:
-        return None
+        return None, "none"
     if exact:
         pos = procgen.position_from_id64(value, assume_empty_parent=True)
         if pos is not None:
-            return (float(pos[0]), float(pos[1]), float(pos[2]))
-    return id64_boxel_center(value)
-
-
-def id64_position_kind(address: int | None) -> tuple[tuple[float, float, float] | None, str]:
-    """(xyz, kind): kind = ``exact`` | ``boxel`` | ``none``."""
-    try:
-        value = int(address)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None, "none"
-    if value <= 0:
-        return None, "none"
-    pos = procgen.position_from_id64(value, assume_empty_parent=True)
-    if pos is not None:
-        return (float(pos[0]), float(pos[1]), float(pos[2])), "exact"
+            return (float(pos[0]), float(pos[1]), float(pos[2])), "approx"
     center = id64_boxel_center(value)
     if center is None:
         return None, "none"

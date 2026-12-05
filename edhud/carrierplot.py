@@ -17,11 +17,15 @@ from .carrier import jump_tritium_cost
 
 MAX_FUEL_TANK = 1000.0
 MAX_JUMP_LY = 500.0
-SAFE_JUMP_LY = 495.0
-# Запас для систем, чьих точных координат нет ни в EDSM, ни в кэше: считаем по
-# id64, а он может врать на десятки ly. Такой прыжок планируем заметно короче,
-# чтобы в игре он точно прошёл.
-UNVERIFIED_MARGIN_LY = 40.0
+# Минимальный запас на любом плече: «ровно 500.0» в игре отказывает.
+SAFE_JUMP_LY = MAX_JUMP_LY - 1.0
+# Насколько может врать РАСЧЁТ координаты по id64 — измерено по 4267 системам
+# из журналов (7 % систем считаются неверно, ошибки до 145 ly). Запас берётся
+# по mass code обоих концов плеча: позиция может съехать, и прыжок не пройдёт.
+PROCGEN_ERROR_BY_MC = {0: 12.0, 1: 25.0, 2: 50.0, 3: 100.0, 4: 150.0}
+PROCGEN_ERROR_MAX = 200.0
+# сколько лучших кандидатов проверяем по точным координатам за один шаг
+CANDIDATE_CHECKS = 14
 _GALAXY_ORIGIN = (49985.0, 40985.0, 24105.0)
 
 # рукописные/permit-системы: имя → (x,y,z[, id64])
@@ -37,12 +41,24 @@ class _Node:
     name: str
     pos: tuple[float, float, float]
     address: int | None = None
-    # координаты проверены по базе (EDSM/кэш/журнал), а не посчитаны по id64
+    # координаты известны точно: журнал игры / кэш / EDSM
     exact: bool = False
+    # mass code системы — задаёт, насколько может врать расчёт по id64
+    mass_code: int | None = None
 
 
 def _normalize(name: str) -> str:
     return " ".join((name or "").split())
+
+
+def _mass_code(address: int | None) -> int | None:
+    """mass code системы (0..7) — по нему оценивается ошибка расчёта."""
+    if not address:
+        return None
+    try:
+        return procgen.decode_id64(int(address)).mc
+    except (ValueError, TypeError):
+        return None
 
 
 def boxel_indices(pos: tuple[float, float, float], mc: int) -> tuple[int, int, int]:
@@ -91,24 +107,39 @@ def resolve_system(
     if online:
         pos, source = syspos.accurate_position(text, address)
         if pos is not None:
-            return _Node(text, pos, address, exact=source in ("edsm", "cache"))
+            # точные координаты только из журнала/кэша/EDSM; расчёт по id64 — всегда «примерно»
+            return _Node(
+                text,
+                pos,
+                address,
+                exact=source in ("edsm", "cache"),
+                mass_code=_mass_code(address),
+            )
 
     if address is None:
         raise RuntimeError(
             f"нет координат для «{text}» — укажите процедурное имя или систему с известной позицией"
         )
-    pos = galaxy.id64_position(address)
+    pos, kind = galaxy.id64_position_kind(address)
     if pos is None:
         raise RuntimeError(f"не удалось получить XYZ для «{text}»")
-    return _Node(text, (float(pos[0]), float(pos[1]), float(pos[2])), address, exact=False)
+    # «exact» здесь означает лишь, что позиция посчитана одним и тем же путём:
+    # алгоритм всё равно ошибается на 7 % систем, поэтому запас считаем по mc
+    return _Node(
+        text,
+        (float(pos[0]), float(pos[1]), float(pos[2])),
+        address,
+        exact=False,
+        mass_code=_mass_code(address),
+    )
 
 
 def _candidate_systems(
     target: tuple[float, float, float],
     *,
     mass_codes: tuple[int, ...] = (2, 3, 1, 4),
-    ring: int = 1,
-    max_serial: int = 12,
+    ring: int = 2,
+    max_serial: int = 16,
 ) -> list[_Node]:
     """Процедурные системы вокруг точки (несколько mass-code и соседних бокселей)."""
     found: list[_Node] = []
@@ -129,7 +160,7 @@ def _candidate_systems(
                         if id64 in seen:
                             continue
                         seen.add(id64)
-                        pos = galaxy.id64_position(id64)
+                        pos, _kind = galaxy.id64_position_kind(id64)
                         if pos is None:
                             continue
                         try:
@@ -137,31 +168,55 @@ def _candidate_systems(
                         except (ValueError, OSError):
                             continue
                         found.append(
-                            _Node(name, (float(pos[0]), float(pos[1]), float(pos[2])), id64)
+                            _Node(
+                                name,
+                                (float(pos[0]), float(pos[1]), float(pos[2])),
+                                id64,
+                                # расчёт по id64 — не точное знание, запас по mc
+                                exact=False,
+                                mass_code=mc,
+                            )
                         )
     return found
 
 
-def _leg_limit(a: _Node, b: _Node, margin: float = UNVERIFIED_MARGIN_LY) -> float:
-    """Лимит для плеча: только если ОБА конца проверены — 500 ly, иначе с запасом.
+def _error_radius(*nodes: _Node) -> float:
+    """Насколько может врать расчёт позиций этих узлов (ly).
 
-    Позиция по id64 может врать на десятки ly (вплоть до «499.7 → 507»),
-    поэтому непроверенный конец требует укороченного прыжка.
+    Точные координаты (журнал/кэш/EDSM) не врут вовсе. Для расчётных берём
+    измеренный максимум ошибки по mass code: у крупных бокселей он до сотни ly,
+    и именно это раньше давало «499.7 ly», которые в игре оказывались 507.
     """
-    if margin <= 0:
-        return MAX_JUMP_LY
-    if a.exact and b.exact:
-        return MAX_JUMP_LY
-    return MAX_JUMP_LY - margin
+    worst = 0.0
+    for node in nodes:
+        if node.exact:
+            continue
+        worst = max(worst, PROCGEN_ERROR_BY_MC.get(node.mass_code, PROCGEN_ERROR_MAX))
+    return worst
 
 
-def _max_leg(prev: _Node, end: _Node | None = None, margin: float = UNVERIFIED_MARGIN_LY) -> float:
-    """Разрешённая длина прыжка из точки (сколько ещё можно пролететь)."""
-    del end
-    if prev.exact:
-        return MAX_JUMP_LY
-    # от неточной точки следующий конец тоже неточный — держим запас
-    return MAX_JUMP_LY - margin
+def _leg_limit(*nodes: _Node) -> float:
+    """Безопасная длина прыжка для этих узлов."""
+    return SAFE_JUMP_LY - _error_radius(*nodes)
+
+
+def _verified(nodes: list[_Node], *, online: bool, timeout: float = 12.0) -> None:
+    """Подтянуть точные координаты для узлов, где их ещё нет (один запрос на всех)."""
+    if not online:
+        return
+    targets = [node for node in nodes if not node.exact]
+    if not targets:
+        return
+    try:
+        found = syspos.lookup_many([node.name for node in targets], timeout=timeout)
+    except Exception:
+        return
+    for node in targets:
+        pos = found.get(" ".join(node.name.split()).casefold())
+        if pos is None:
+            continue
+        node.pos = (float(pos[0]), float(pos[1]), float(pos[2]))
+        node.exact = True
 
 
 def _find_hop(
@@ -170,20 +225,20 @@ def _find_hop(
     used: set[str],
     *,
     online: bool = True,
-    margin: float = UNVERIFIED_MARGIN_LY,
 ) -> _Node:
-    """Следующая точка: в пределах прыжка от prev, ближе к финишу.
+    """Следующая точка: как можно ближе к 500 ly от prev и ближе к финишу.
 
-    Кандидаты считаются по id64 (приблизительно), поэтому финалистов
-    проверяем по точным координатам из EDSM/кэша: берём несколько лучших и
-    оставляем первый, который реально проходит по 500 ly.
+    Кандидаты считаются по id64, то есть приблизительно. Поэтому берём широкий
+    список и проверяем лучших по точным координатам (журнал/кэш/EDSM), а не
+    режем прыжок «на всякий случай»: цель — ровно тот максимум, что даёт игра.
     """
     remaining = math.dist(prev.pos, end.pos)
-    limit = _leg_limit(prev, end, margin)
+    limit = _leg_limit(prev, end)
     if remaining <= limit + 1e-6:
         return end
 
-    step = min(SAFE_JUMP_LY, limit, remaining)
+    # цель — конец прыжка максимально допустимой длины для этой пары
+    step = min(limit, remaining)
     ux = (end.pos[0] - prev.pos[0]) / remaining
     uy = (end.pos[1] - prev.pos[1]) / remaining
     uz = (end.pos[2] - prev.pos[2]) / remaining
@@ -195,13 +250,13 @@ def _find_hop(
         if key in used or key == prev.name.casefold():
             continue
         hop = math.dist(prev.pos, cand.pos)
-        if hop < 5.0 or hop > limit + 1e-6:
+        if hop < 5.0 or hop > MAX_JUMP_LY + 1e-6:
             continue
         left = math.dist(cand.pos, end.pos)
         if left >= remaining - 0.5:
             continue
-        # меньше остаток до цели, ближе к идеальной точке, длиннее прыжок (меньше точек)
-        scored.append(((left, math.dist(cand.pos, ideal), -hop), cand))
+        # ближе к цели, дальше от prev — короткий маршрут; идеальная точка как tie-break
+        scored.append(((left, -hop, math.dist(cand.pos, ideal)), cand))
     if not scored:
         raise RuntimeError(
             f"не нашли промежуточную систему от «{prev.name}» к «{end.name}» "
@@ -209,27 +264,27 @@ def _find_hop(
         )
     scored.sort(key=lambda item: item[0])
 
-    # финалистов проверяем по точным координатам — id64 ошибается на десятки ly
-    finalists = [cand for _score, cand in scored[:10]]
-    if online:
-        try:
-            found = syspos.lookup_many([cand.name for cand in finalists])
-        except Exception:
-            found = {}
-        for cand in finalists:
-            pos = found.get(" ".join(cand.name.split()).casefold())
-            if pos is None:
-                continue
-            cand.pos = (float(pos[0]), float(pos[1]), float(pos[2]))
-            cand.exact = True
+    # уточняем лучших по базе: точные координаты убирают запас целиком
+    best = [cand for _score, cand in scored[:CANDIDATE_CHECKS]]
+    _verified(best, online=online)
 
-    for _score, cand in scored[:10]:
-        if math.dist(prev.pos, cand.pos) > limit + 1e-6:
-            continue
+    # 1) сначала ищем кандидата, у которого запас позволяет максимальный прыжок
+    fallback: _Node | None = None
+    for _score, cand in scored:
         if math.dist(cand.pos, end.pos) >= remaining - 0.5:
             continue
-        return cand
-    # никто из точных не подошёл — отдаём лучшего по расчёту (пересчитаем позже)
+        hop = math.dist(prev.pos, cand.pos)
+        limit = _leg_limit(prev, cand)
+        if hop <= limit + 1e-6:
+            return cand
+        if fallback is None and hop <= SAFE_JUMP_LY + 1e-6:
+            fallback = cand
+    # 2) в запасе никого — берём самый длинный безопасный, лишь бы двигаться к цели
+    if fallback is not None:
+        return fallback
+    for _score, cand in scored:
+        if math.dist(cand.pos, end.pos) < remaining - 0.5:
+            return cand
     return scored[0][1]
 
 
@@ -238,15 +293,14 @@ def _build_path(
     end: _Node,
     *,
     online: bool = True,
-    margin: float = UNVERIFIED_MARGIN_LY,
 ) -> list[_Node]:
     if start.name.casefold() == end.name.casefold():
         return [start]
     path = [start]
     used = {start.name.casefold()}
     guard = 0
-    while math.dist(path[-1].pos, end.pos) > _leg_limit(path[-1], end, margin) + 1e-6:
-        nxt = _find_hop(path[-1], end, used, online=online, margin=margin)
+    while math.dist(path[-1].pos, end.pos) > _leg_limit(path[-1], end) + 1e-6:
+        nxt = _find_hop(path[-1], end, used, online=online)
         if nxt.name.casefold() == end.name.casefold():
             break
         path.append(nxt)
@@ -259,43 +313,22 @@ def _build_path(
 
 
 def _refine_positions(nodes: list[_Node], timeout: float = 12.0) -> bool:
-    """Заменяет расчётные координаты точек на точные из EDSM/кэша.
-
-    Возвращает True, если хоть одна позиция уточнилась (тогда проверку 500 ly
-    надо повторить по точным координатам).
-    """
-    targets = [node for node in nodes if not node.exact]
-    if not targets:
-        return False
-    try:
-        found = syspos.lookup_many([node.name for node in targets], timeout=timeout)
-    except Exception:
-        return False
-    changed = False
-    for node in targets:
-        pos = found.get(" ".join(node.name.split()).casefold())
-        if pos is None:
-            continue
-        node.pos = (float(pos[0]), float(pos[1]), float(pos[2]))
-        node.exact = True
-        changed = True
-    return changed
+    """Уточняет координаты точек; True — если что-то изменилось."""
+    before = [(node.pos, node.exact) for node in nodes]
+    _verified(nodes, online=True, timeout=timeout)
+    return any((node.pos, node.exact) != old for node, old in zip(nodes, before))
 
 
 def _split_leg(prev: _Node, node: _Node, *, online: bool = True) -> list[_Node]:
-    """Промежуточные точки для плеча длиннее лимита.
-
-    Запас сохраняем: если хоть один конец непроверен, его позиция врёт.
-    """
-    return _build_path(prev, node, online=online, margin=UNVERIFIED_MARGIN_LY)[1:-1]
+    """Промежуточные точки для плеча длиннее лимита."""
+    return _build_path(prev, node, online=online)[1:-1]
 
 
 def _repair_legs(nodes: list[_Node], *, online: bool = True) -> list[_Node]:
     """Дробит плечи длиннее лимита после уточнения координат.
 
     Точные позиции иногда ставят точку дальше 500 ly от соседа. Такое плечо
-    режется заново — уже с полным лимитом (координаты новых точек тоже
-    уточняются на следующей итерации).
+    режется заново, остальные не трогаем.
     """
     for _ in range(6):
         out: list[_Node] = [nodes[0]]

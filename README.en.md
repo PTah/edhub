@@ -54,6 +54,12 @@ session: 2 jumps · scan 120 Kcr · DSS 1.3 Mcr · bio ≈1.69 Mcr
   from id64 is only a fallback. Approximate placement is off by tens of ly for
   some systems, so a "499.7 ly" jump may fail in-game (500 ly limit) — legs with
   unverified coordinates are therefore planned with a safety margin.
+* **Fleet carrier route** (Carrier route tab): computed **locally** — own boxel
+  graph (`carrierplot`) and own system coordinates (EDSM + on-disk cache,
+  `system_xyz.json`); Spansh is used **only** when "Via Spansh" is ticked.
+  The `id64` placement is wrong for ~7 % of systems (up to 145 ly), so jumps are
+  planned with a mass-code margin: 500 ly minus 12/25/50/100 ly for A/B/C/D,
+  and never exactly 500.
 * **Worth tab**: bodies ranked by expected bio value with species % chances;
   nearby systems that already have Biological signals in Spansh
   (configurable radius; Next → copy for galaxy map). Route tab shows a Bio

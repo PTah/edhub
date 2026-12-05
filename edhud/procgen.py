@@ -375,3 +375,26 @@ def position_from_id64(
         return position_from_address(addr, parent)
     except PlacementUnresolved:
         return None
+
+
+def position_confidence(address: int) -> tuple[tuple[float, float, float] | None, bool]:
+    """XYZ и признак «координате можно верить».
+
+    ВНИМАНИЕ: доверять можно только при точном совпадении со строгим проходом,
+    но и это не гарантия — алгоритм ошибается на ~7 % систем, и ошибку нельзя
+    определить локально. Практический вывод: для маршрутов нужен запас по
+    mass code (см. `carrierplot.PROCGEN_ERROR_BY_MC`), а не этот флаг.
+    """
+    try:
+        addr = decode_id64(int(address))
+    except (TypeError, ValueError):
+        return None, False
+    assumed = position_from_id64(addr.id64, assume_empty_parent=True)
+    try:
+        strict = position_from_address(addr, None)
+    except PlacementUnresolved:
+        return assumed, False
+    if assumed is None or strict is None:
+        return assumed, False
+    same = all(abs(assumed[i] - strict[i]) < 1e-9 for i in range(3))
+    return assumed, same

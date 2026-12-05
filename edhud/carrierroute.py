@@ -443,29 +443,30 @@ def plot_carrier_route(
     poll: float = 1.5,
     progress: Callable[[str], None] | None = None,
 ) -> CarrierRouteResult:
-    """Маршрут носителя: ``local`` (procgen) по умолчанию, ``spansh`` — запасной."""
+    """Маршрут носителя: свой расчёт (по умолчанию) или Spansh — только явно.
+
+    ``engine="local"`` не обращается к Spansh ни при каких ошибках: это наш
+    собственный расчёт. Spansh вызывается только при ``engine="spansh"``,
+    то есть когда в UI включена галочка «Через Spansh».
+    """
     mode = (engine or "local").strip().lower()
-    if mode in ("local", "procgen", "auto"):
+    if mode != "spansh":
         from . import carrierplot
 
-        try:
-            return carrierplot.plot_carrier_route_local(
-                source,
-                destinations,
-                capacity_used=capacity_used,
-                fuel_loaded=fuel_loaded,
-                tritium_stored=tritium_stored,
-                calculate_starting_fuel=calculate_starting_fuel,
-                source_pos=source_pos,
-                source_id64=source_id64,
-                dest_pos=dest_pos,
-                dest_id64=dest_id64,
-                online=online,
-                progress=progress,
-            )
-        except Exception:
-            if mode != "auto":
-                raise
+        return carrierplot.plot_carrier_route_local(
+            source,
+            destinations,
+            capacity_used=capacity_used,
+            fuel_loaded=fuel_loaded,
+            tritium_stored=tritium_stored,
+            calculate_starting_fuel=calculate_starting_fuel,
+            source_pos=source_pos,
+            source_id64=source_id64,
+            dest_pos=dest_pos,
+            dest_id64=dest_id64,
+            online=online,
+            progress=progress,
+        )
     return plot_carrier_route_spansh(
         source,
         destinations,

@@ -129,7 +129,11 @@ def accurate_position(
     *,
     timeout: float = 12.0,
 ) -> tuple[tuple[float, float, float] | None, str]:
-    """Точные XYZ и происхождение: ``edsm`` | ``cache`` | ``procgen`` | ``none``."""
+    """Точные XYZ и происхождение: ``edsm`` | ``cache`` | ``procgen`` | ``approx`` | ``none``.
+
+    ``procgen`` — позиция расчётом подтверждена (совпала со строгим проходом),
+    ``approx`` — посчитана с допущением о пустом родителе и может врать.
+    """
     key = _key(name)
     if not key:
         return None, "none"
@@ -144,10 +148,10 @@ def accurate_position(
                 cache[key] = [pos[0], pos[1], pos[2]]
                 _save(cache)
                 return pos, "edsm"
-    pos = galaxy.id64_position(address)
-    if pos is not None:
-        return (float(pos[0]), float(pos[1]), float(pos[2])), "procgen"
-    return None, "none"
+    pos, kind = galaxy.id64_position_kind(address)
+    if pos is None:
+        return None, "none"
+    return (float(pos[0]), float(pos[1]), float(pos[2])), kind
 
 
 def remember(name: str, pos: tuple[float, float, float]) -> None:
