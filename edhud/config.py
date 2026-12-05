@@ -221,6 +221,17 @@ class Config:
     # FSS: туристический маяк
     voice_tourist_beacon: bool = False
     voice_rate: int = 0  # SAPI Rate -10..10
+    # звуки карриера (по умолчанию выключены): готовится / прыжок / прибытие / кулдаун
+    carrier_sounds_enabled: bool = False
+    carrier_sound_prepare: bool = True
+    carrier_sound_jump: bool = True
+    carrier_sound_arrive: bool = True
+    carrier_sound_cooldown: bool = True
+    # свой файл вместо встроенного (пусто — встроенный звук)
+    carrier_sound_prepare_file: str = ""
+    carrier_sound_jump_file: str = ""
+    carrier_sound_arrive_file: str = ""
+    carrier_sound_cooldown_file: str = ""
     # живой фид EDDN (ZeroMQ); pyzmq не обязателен — есть встроенный ZMTP-клиент
     eddn_enabled: bool = True
     eddn_endpoint: str = "tcp://eddn.edcd.io:9500"

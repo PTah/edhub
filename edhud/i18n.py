@@ -442,6 +442,21 @@ _STRINGS: dict[str, dict[str, str]] = {
         "set.voice_tourist": "Туристический маяк",
         "set.rich_hint": "Например 2500000 — озвучка, если цена картографии ≥ порога",
         "set.rate": "Скорость речи (−10…10)",
+        "set.carrier_sounds": "Звуки флотоносца",
+        "set.carrier_sounds_on": "Включить звуки флотоносца",
+        "set.carrier_sounds_hint": (
+            "Свои WAV подставляются вместо встроенных: пустое поле — встроенный звук.\n"
+            "По умолчанию звуки выключены. «▶» — прослушать выбранный файл."
+        ),
+        "set.carrier_sound_prepare": "Готовится к прыжку (двойная склянка)",
+        "set.carrier_sound_jump": "Прыжок (корабельный ревун)",
+        "set.carrier_sound_arrive": "Появился в новой системе (аплодисменты)",
+        "set.carrier_sound_cooldown": "Кулдаун окончен (выпуск пара)",
+        "set.carrier_sound_pick": "Выберите звук",
+        "set.carrier_sound_wav": "Звук WAV",
+        "set.carrier_sound_audio": "Аудио",
+        "set.carrier_sound_play": "▶",
+        "set.carrier_sound_reset": "Сброс",
         "set.overlay": "Оверлей",
         "set.hud_show_stats": "Показывать маршрут и статистику",
         "set.hud_show_stats_hint": "выкл. — в дашборде останутся только маршрут, карриер и текущая система",
@@ -1018,6 +1033,21 @@ _STRINGS: dict[str, dict[str, str]] = {
         "set.voice_tourist": "Tourist beacon",
         "set.rich_hint": "For example 2500000 — spoken when the map value is at least this",
         "set.rate": "Speech rate (−10…10)",
+        "set.carrier_sounds": "Fleet carrier sounds",
+        "set.carrier_sounds_on": "Enable fleet carrier sounds",
+        "set.carrier_sounds_hint": (
+            "Custom WAV files replace the built-in samples: an empty field uses the built-in sound.\n"
+            "Sounds are off by default. “▶” previews the selected file."
+        ),
+        "set.carrier_sound_prepare": "Preparing to jump (double ship bell)",
+        "set.carrier_sound_jump": "Jump (ship horn)",
+        "set.carrier_sound_arrive": "Arrived in a new system (applause)",
+        "set.carrier_sound_cooldown": "Cooldown finished (steam release)",
+        "set.carrier_sound_pick": "Choose a sound",
+        "set.carrier_sound_wav": "WAV sound",
+        "set.carrier_sound_audio": "Audio",
+        "set.carrier_sound_play": "▶",
+        "set.carrier_sound_reset": "Reset",
         "set.overlay": "Overlay",
         "set.hud_show_stats": "Show route and statistics",
         "set.hud_show_stats_hint": "off — the dashboard keeps only route, carrier and the current system",

@@ -13,7 +13,24 @@ from pathlib import Path
 from urllib.parse import quote
 
 from . import config as config_mod
-from . import canonn, demo, eddn, eddn_upload, edsm_upload, extensions, galaxy, hudmodel, icon, inara_upload, prices, remote, spansh, tray
+from . import (
+    canonn,
+    carrierevents,
+    carriersound,
+    demo,
+    eddn,
+    eddn_upload,
+    edsm_upload,
+    extensions,
+    galaxy,
+    hudmodel,
+    icon,
+    inara_upload,
+    prices,
+    remote,
+    spansh,
+    tray,
+)
 from .alerts import Alert, AlertEngine
 from .config import Config
 from .hotkeys import Hotkeys
@@ -129,6 +146,10 @@ class App:
         self._update_busy = False
         self.alerts = AlertEngine(on_alert=self._on_alert)
         self.alerts.configure(cfg)
+        # звуки карриера: готовится / прыжок / прибытие / конец кулдауна
+        self.carrier_sounds = carriersound.CarrierSounds()
+        self.carrier_events = carrierevents.CarrierEventTracker()
+        self.carrier_events.configure(cfg)
         from . import __version__
 
         self.edsm = edsm_upload.EdsmUploader(lambda: self.cfg, __version__)
@@ -253,6 +274,7 @@ class App:
     def _on_journal_catchup(self) -> None:
         """После replay: голос, кэш проб с координатами, снимок на диск, выгрузка на EDSM."""
         self.alerts.arm()
+        self.carrier_events.arm()
         self._cached_for = None
         self.sync_system()
         self.state.persist_needed = False
@@ -337,6 +359,20 @@ class App:
     def _on_status(self) -> None:
         self.alerts.handle_status(self.state)
 
+    def _poll_carrier_sounds(self) -> None:
+        """Переходы состояния носителя → звуки. Тихо ничего не делает выключенным."""
+        tracker = getattr(self, "carrier_events", None)
+        if tracker is None or not tracker.enabled:
+            return
+        if self.watcher is not None and self.watcher.catchup_pending:
+            return
+        try:
+            keys = tracker.poll(self.state.carrier)
+        except Exception:
+            return
+        for key in keys:
+            self.carrier_sounds.play(key, tracker.files.get(key))
+
     # ------------------------------------------------------------------- loop
     def tick(self) -> None:
         try:
@@ -347,6 +383,8 @@ class App:
             self.hotspot_store.harvest(self.state)
             # остаток трития носителя переживает перезапуск (carrier.json)
             self.carrier_fuel.remember(self.state.carrier)
+            # звуки карриера: готовится / прыгнул / прибыл / остыл
+            self._poll_carrier_sounds()
             # статистика сессии (по файлу журнала) — раз в полминуты на диск
             self.stats.note(self.watcher.current_file if self.watcher else None, self.state)
             self._lookup_carrier_pos()
@@ -1063,6 +1101,7 @@ class App:
                 )
                 self.watcher.start()
         self.alerts.configure(self.cfg)
+        self.carrier_events.configure(self.cfg)
         apply_config_language(self.cfg.language)
         self.voice.rate = int(self.cfg.voice_rate or 0)
         self.voice.lang = language()
@@ -1399,6 +1438,8 @@ class App:
         if self.tray is not None:
             self.tray.stop()
         self.voice.stop()
+        if getattr(self, "carrier_sounds", None) is not None:
+            self.carrier_sounds.stop()
         if self.mainwindow is not None:
             try:
                 self.mainwindow.destroy()

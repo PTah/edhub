@@ -1,0 +1,209 @@
+"""Звуки карриера: переходы событий и нормализация WAV."""
+from __future__ import annotations
+
+import io
+import os
+import struct
+import sys
+import unittest
+import wave
+from pathlib import Path
+
+os.environ.setdefault("EDHUD_LANG", "ru")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from edhud import carriersound, carrierevents  # noqa: E402
+
+
+class FakeCarrier:
+    def __init__(self, **kwargs) -> None:
+        self.known = True
+        self.system: str | None = None
+        self.jump_dest_system: str | None = None
+        self.jump_departure: float | None = None
+        self.jump_cooldown_until: float | None = None
+        for key, value in kwargs.items():
+            setattr(self, key, value)
+
+
+def make_tracker(enabled: bool = True) -> carrierevents.CarrierEventTracker:
+    from types import SimpleNamespace
+
+    tracker = carrierevents.CarrierEventTracker()
+    tracker.configure(
+        SimpleNamespace(
+            carrier_sounds_enabled=enabled,
+            carrier_sound_prepare=True,
+            carrier_sound_jump=True,
+            carrier_sound_arrive=True,
+            carrier_sound_cooldown=True,
+            carrier_sound_prepare_file="",
+            carrier_sound_jump_file="",
+            carrier_sound_arrive_file="",
+            carrier_sound_cooldown_file="",
+        )
+    )
+    tracker.arm()
+    return tracker
+
+
+class CarrierEventTests(unittest.TestCase):
+    def test_disabled_plays_nothing(self) -> None:
+        tracker = make_tracker(enabled=False)
+        carrier = FakeCarrier()
+        tracker.poll(carrier, now=1000.0)
+        carrier.jump_dest_system = "Somewhere"
+        carrier.jump_departure = 1900.0
+        self.assertEqual(tracker.poll(carrier, now=1001.0), [])
+
+    def test_jump_request_plays_prepare_once(self) -> None:
+        tracker = make_tracker()
+        carrier = FakeCarrier()
+        tracker.poll(carrier, now=1000.0)
+
+        carrier.jump_dest_system = "Target"
+        carrier.jump_departure = 1900.0
+        self.assertEqual(tracker.poll(carrier, now=1001.0), [carriersound.PREPARE])
+        # тот же прыжок на следующем тике — тишина
+        self.assertEqual(tracker.poll(carrier, now=1002.0), [])
+
+    def test_new_departure_plays_prepare_again(self) -> None:
+        tracker = make_tracker()
+        carrier = FakeCarrier(jump_dest_system="Target", jump_departure=1900.0)
+        tracker.poll(carrier, now=1000.0)
+        carrier.jump_departure = 2000.0
+        self.assertEqual(tracker.poll(carrier, now=1001.0), [carriersound.PREPARE])
+
+    def test_departure_plays_jump_and_arrival(self) -> None:
+        tracker = make_tracker()
+        carrier = FakeCarrier(system="From", jump_dest_system="To", jump_departure=1100.0)
+        tracker.poll(carrier, now=1000.0)
+
+        # момент отправления прошёл: прыжок + прибытие в новую систему
+        carrier.jump_dest_system = None
+        carrier.jump_departure = None
+        carrier.system = "To"
+        carrier.jump_cooldown_until = 1400.0
+        sounds = tracker.poll(carrier, now=1101.0)
+        self.assertIn(carriersound.JUMP, sounds)
+        self.assertIn(carriersound.ARRIVE, sounds)
+
+    def test_no_sounds_when_nothing_changed(self) -> None:
+        tracker = make_tracker()
+        carrier = FakeCarrier(system="Here", jump_cooldown_until=1400.0)
+        self.assertEqual(tracker.poll(carrier, now=1000.0), [])
+        self.assertEqual(tracker.poll(carrier, now=1001.0), [])
+
+    def test_cooldown_end_plays_steam(self) -> None:
+        tracker = make_tracker()
+        carrier = FakeCarrier(system="Here", jump_cooldown_until=1400.0)
+        tracker.poll(carrier, now=1000.0)
+        # модель сама обнуляет кулдаун по истечении
+        carrier.jump_cooldown_until = None
+        self.assertEqual(tracker.poll(carrier, now=1401.0), [carriersound.COOLDOWN])
+
+    def test_arm_prevents_replay_of_old_state(self) -> None:
+        """После replay журнала старый прыжок не должен звучать."""
+        tracker = make_tracker()
+        carrier = FakeCarrier(system="A", jump_dest_system="B", jump_departure=1100.0)
+        # ещё не arm — состояние только запоминается
+        tracker2 = carrierevents.CarrierEventTracker()
+        from types import SimpleNamespace
+
+        tracker2.configure(
+            SimpleNamespace(
+                carrier_sounds_enabled=True,
+                carrier_sound_prepare=True,
+                carrier_sound_jump=True,
+                carrier_sound_arrive=True,
+                carrier_sound_cooldown=True,
+                carrier_sound_prepare_file="",
+                carrier_sound_jump_file="",
+                carrier_sound_arrive_file="",
+                carrier_sound_cooldown_file="",
+            )
+        )
+        self.assertEqual(tracker2.poll(carrier, now=1000.0), [])
+        tracker2.arm()
+        self.assertEqual(tracker2.poll(carrier, now=1001.0), [])
+        del tracker
+
+    def test_unknown_carrier_is_silent(self) -> None:
+        tracker = make_tracker()
+        carrier = FakeCarrier()
+        carrier.known = False
+        carrier.jump_dest_system = "X"
+        carrier.jump_departure = 1100.0
+        self.assertEqual(tracker.poll(carrier, now=1000.0), [])
+
+
+class SoundResolveTests(unittest.TestCase):
+    def test_builtin_files_exist(self) -> None:
+        for key in carriersound.ALL_SOUNDS:
+            path = carriersound.resolve_path(key, None)
+            self.assertIsNotNone(path, key)
+            assert path is not None
+            self.assertTrue(path.is_file(), key)
+            self.assertGreater(path.stat().st_size, 1000, key)
+
+    def test_custom_file_wins(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            custom = Path(tmp) / "mine.wav"
+            custom.write_bytes(b"RIFF")
+            self.assertEqual(carriersound.resolve_path(carriersound.JUMP, str(custom)), custom)
+
+    def test_missing_custom_falls_back_to_builtin(self) -> None:
+        path = carriersound.resolve_path(carriersound.JUMP, "/no/such/file.wav")
+        self.assertEqual(path, carriersound.builtin_path(carriersound.JUMP))
+
+
+class WaveNormalizeTests(unittest.TestCase):
+    @staticmethod
+    def _wav(channels: int, width: int, frames: bytes, rate: int = 22050) -> bytes:
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as handle:
+            handle.setnchannels(channels)
+            handle.setsampwidth(width)
+            handle.setframerate(rate)
+            handle.writeframes(frames)
+        return buffer.getvalue()
+
+    def test_stereo_is_mixed_to_mono(self) -> None:
+        frames = struct.pack("<hhhh", 1000, 3000, -1000, -3000)
+        data, rate = carriersound._pcm16_mono(self._wav(2, 2, frames))
+        self.assertEqual(rate, 22050)
+        values = struct.unpack("<hh", data)
+        self.assertEqual(values, (2000, -2000))
+
+    def test_24bit_is_converted(self) -> None:
+        frames = b"".join(
+            int(value).to_bytes(3, "little", signed=True) for value in (100000, -100000)
+        )
+        data, _rate = carriersound._pcm16_mono(self._wav(1, 3, frames))
+        values = struct.unpack("<hh", data)
+        self.assertEqual(values[0], 100000 >> 8)
+        self.assertEqual(values[1], -100000 >> 8)
+
+    def test_garbage_returns_none(self) -> None:
+        self.assertIsNone(carriersound._pcm16_mono(b"not a wav at all"))
+
+    def test_roundtrip_is_valid_wav(self) -> None:
+        frames = struct.pack("<hhhh", 100, 200, 300, 400)
+        original = self._wav(2, 2, frames, rate=44100)
+        data, rate = carriersound._pcm16_mono(original)
+        self.assertEqual(rate, 44100)
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as handle:
+            handle.setnchannels(1)
+            handle.setsampwidth(2)
+            handle.setframerate(rate)
+            handle.writeframes(data)
+        with wave.open(io.BytesIO(buffer.getvalue()), "rb") as check:
+            self.assertEqual(check.getnchannels(), 1)
+            self.assertEqual(check.getsampwidth(), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

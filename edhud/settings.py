@@ -11,6 +11,7 @@ from tkinter import BooleanVar, DoubleVar, IntVar, StringVar, colorchooser, file
 import tkinter as tk
 
 from . import __version__, config, icon, spanshdb, values
+from .carriersound import sounds_dir as carrier_sound_dir
 from .i18n import apply_config_language, language, t
 from .mainwindow import _geometry_xy
 
@@ -457,6 +458,34 @@ class SettingsDialog:
         self.show_remote_bio = BooleanVar(value=bool(getattr(self.cfg, "show_remote_bio", False)))
         self.hud_show_stats = BooleanVar(value=bool(getattr(self.cfg, "hud_show_stats", True)))
         self.voice_rate = IntVar(value=int(self.cfg.voice_rate or 0))
+        # звуки карриера (по умолчанию выключены)
+        self.carrier_sounds_enabled = BooleanVar(
+            value=bool(getattr(self.cfg, "carrier_sounds_enabled", False))
+        )
+        self.carrier_sound_prepare = BooleanVar(
+            value=bool(getattr(self.cfg, "carrier_sound_prepare", True))
+        )
+        self.carrier_sound_jump = BooleanVar(
+            value=bool(getattr(self.cfg, "carrier_sound_jump", True))
+        )
+        self.carrier_sound_arrive = BooleanVar(
+            value=bool(getattr(self.cfg, "carrier_sound_arrive", True))
+        )
+        self.carrier_sound_cooldown = BooleanVar(
+            value=bool(getattr(self.cfg, "carrier_sound_cooldown", True))
+        )
+        self.carrier_sound_prepare_file = StringVar(
+            value=getattr(self.cfg, "carrier_sound_prepare_file", "") or ""
+        )
+        self.carrier_sound_jump_file = StringVar(
+            value=getattr(self.cfg, "carrier_sound_jump_file", "") or ""
+        )
+        self.carrier_sound_arrive_file = StringVar(
+            value=getattr(self.cfg, "carrier_sound_arrive_file", "") or ""
+        )
+        self.carrier_sound_cooldown_file = StringVar(
+            value=getattr(self.cfg, "carrier_sound_cooldown_file", "") or ""
+        )
         mode = str(getattr(self.cfg, "update_check", "auto") or "auto")
         self.update_check = StringVar(value=mode if mode in ("auto", "manual") else "auto")
 
@@ -663,6 +692,84 @@ class SettingsDialog:
             side="left", padx=8
         )
         row += 1
+
+        self._build_carrier_sounds(frm, pad, row)
+
+    def _build_carrier_sounds(self, frm: ttk.Frame, pad: dict, row: int) -> int:
+        """Звуки карриера: галочка на событие + свой файл вместо встроенного."""
+        ttk.Separator(frm).grid(row=row, column=0, columnspan=2, sticky="ew", pady=8)
+        row += 1
+        ttk.Label(frm, text=t("set.carrier_sounds")).grid(row=row, column=0, sticky="w", **pad)
+        row += 1
+        ttk.Checkbutton(
+            frm, text=t("set.carrier_sounds_on"), variable=self.carrier_sounds_enabled
+        ).grid(row=row, column=0, sticky="w", **pad)
+        row += 1
+        ttk.Label(
+            frm, text=t("set.carrier_sounds_hint"), foreground="#666", justify="left"
+        ).grid(row=row, column=0, columnspan=2, sticky="w", padx=10)
+        row += 1
+        for key, flag, label, path_var in (
+            ("prepare", self.carrier_sound_prepare, "set.carrier_sound_prepare", self.carrier_sound_prepare_file),
+            ("jump", self.carrier_sound_jump, "set.carrier_sound_jump", self.carrier_sound_jump_file),
+            ("arrive", self.carrier_sound_arrive, "set.carrier_sound_arrive", self.carrier_sound_arrive_file),
+            ("cooldown", self.carrier_sound_cooldown, "set.carrier_sound_cooldown", self.carrier_sound_cooldown_file),
+        ):
+            ttk.Checkbutton(frm, text=t(label), variable=flag).grid(
+                row=row, column=0, sticky="w", **pad
+            )
+            row += 1
+            frow = ttk.Frame(frm)
+            frow.grid(row=row, column=0, columnspan=2, sticky="we", padx=(24, 10), pady=(0, 2))
+            ttk.Entry(frow, textvariable=path_var, width=44).pack(side="left", fill="x", expand=True)
+            ttk.Button(
+                frow, text="…", width=3, command=lambda var=path_var: self._pick_sound(var)
+            ).pack(side="left", padx=(4, 0))
+            ttk.Button(
+                frow, text=t("set.carrier_sound_play"), command=lambda k=key: self._preview_sound(k)
+            ).pack(side="left", padx=(4, 0))
+            ttk.Button(
+                frow, text=t("set.carrier_sound_reset"), command=lambda var=path_var: var.set("")
+            ).pack(side="left", padx=(4, 0))
+            row += 1
+        return row
+
+    def _pick_sound(self, var) -> None:
+        """Выбор своего звука; по умолчанию показываем каталог встроенных сэмплов."""
+        from tkinter import filedialog
+
+        initial = str(carrier_sound_dir())
+        path = filedialog.askopenfilename(
+            parent=self.win if hasattr(self, "win") else None,
+            title=t("set.carrier_sound_pick"),
+            initialdir=initial,
+            filetypes=[
+                (t("set.carrier_sound_wav"), "*.wav"),
+                (t("set.carrier_sound_audio"), "*.wav *.mp3 *.ogg *.flac"),
+                ("*.*", "*.*"),
+            ],
+        )
+        if path:
+            var.set(path)
+
+    def _preview_sound(self, key: str) -> None:
+        """Проиграть звук прямо из настроек, чтобы выбрать на слух."""
+        import threading
+
+        from . import carriersound
+
+        custom = {
+            "prepare": self.carrier_sound_prepare_file.get(),
+            "jump": self.carrier_sound_jump_file.get(),
+            "arrive": self.carrier_sound_arrive_file.get(),
+            "cooldown": self.carrier_sound_cooldown_file.get(),
+        }.get(key, "")
+        path = carriersound.resolve_path(key, custom.strip() or None)
+        if path is None:
+            return
+        threading.Thread(
+            target=carriersound._play_file, args=(path,), name="edhud-sound-preview", daemon=True
+        ).start()
 
     def _build_overlay_options(self, box: ttk.Frame) -> None:
         """Настройки верхнего оверлея — внутри блока «Верхний оверлей» вкладки «Окна»."""
@@ -1201,6 +1308,15 @@ class SettingsDialog:
         self.cfg.voice_poi_signals = bool(self.voice_poi_signals.get())
         self.cfg.voice_rare_stars = bool(self.voice_rare_stars.get())
         self.cfg.voice_tourist_beacon = bool(self.voice_tourist_beacon.get())
+        self.cfg.carrier_sounds_enabled = bool(self.carrier_sounds_enabled.get())
+        self.cfg.carrier_sound_prepare = bool(self.carrier_sound_prepare.get())
+        self.cfg.carrier_sound_jump = bool(self.carrier_sound_jump.get())
+        self.cfg.carrier_sound_arrive = bool(self.carrier_sound_arrive.get())
+        self.cfg.carrier_sound_cooldown = bool(self.carrier_sound_cooldown.get())
+        self.cfg.carrier_sound_prepare_file = self.carrier_sound_prepare_file.get().strip()
+        self.cfg.carrier_sound_jump_file = self.carrier_sound_jump_file.get().strip()
+        self.cfg.carrier_sound_arrive_file = self.carrier_sound_arrive_file.get().strip()
+        self.cfg.carrier_sound_cooldown_file = self.carrier_sound_cooldown_file.get().strip()
         try:
             raw = self.expensive_planet_credits.get().replace(" ", "").replace(",", "")
             self.cfg.expensive_planet_credits = max(0, int(raw))
