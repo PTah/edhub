@@ -1144,10 +1144,14 @@ class GameState:
     _jump_idle_polls: int = 0
     # окно био закрыто с начала прыжка, пока в новой системе не будет своего FSS
     bio_hidden_until_fss: bool = False
-    # после взлёта: сводка био по системе, пока не залочат другую планету
+    # после взлёта / снятия лока: сводка био по системе, пока не залочат планету
     # (игра часто оставляет Destination на старой планете)
     bio_force_system: bool = False
     _bio_ignored_dest_body: int | None = None
+    # тело, чью карточку в FSS больше не держим: лок сняли — нужна сводка
+    _bio_ignore_fss_id: int | None = None
+    # Destination.Body прошлого опроса Status — чтобы поймать снятие лока
+    _bio_prev_dest_body: int | None = None
     jumps_in_route: int | None = None
     # журнал прислал NavRoute без списка — надо перечитать NavRoute.json
     navroute_stale: bool = False
@@ -1402,6 +1406,8 @@ class GameState:
         self.bio_hidden_until_fss = True
         self.bio_force_system = False
         self._bio_ignored_dest_body = None
+        self._bio_ignore_fss_id = None
+        self._bio_prev_dest_body = None
 
     def _on_startjump(self, e: dict) -> None:
         """Гиперпрыжок — смотрим маршрут. Разгон в суперкруиз вкладку не трогает."""
@@ -2192,6 +2198,37 @@ class GameState:
         self.bio_force_system = True
         self._bio_ignored_dest_body = int(ignored) if ignored is not None else None
 
+    def reset_bio_overview(self) -> None:
+        """Ручной сброс: слева снова все био системы, даже если FSS/лок держат планету."""
+        self._bio_ignore_fss_id = self.last_fss_body_id
+        self.bio_force_system = True
+        # залоченная планета / «рядом с телом» не должны сразу вернуть карточку
+        ignored = self.status.destination_body
+        if ignored is None:
+            ignored = self.current_body_id
+        if ignored is None:
+            ignored = self.status.body_id
+        self._bio_ignored_dest_body = int(ignored) if ignored is not None else None
+
+    def _note_bio_destination(self) -> None:
+        """Лок планеты сняли → сводка всех био (даже если в FSS висит карточка этого тела)."""
+        previous = self._bio_prev_dest_body
+        current = self.status.destination_body
+        self._bio_prev_dest_body = current
+        if current == previous:
+            return
+        # лок поставили — карточку держим снова
+        if current:
+            self._bio_ignore_fss_id = None
+            return
+        if previous is None or previous == 0:
+            return
+        # лок снят — карточку этого тела в FSS больше не показываем
+        body = self.system.body(previous)
+        if body is None or body.is_star or body.star_type:
+            return
+        self._bio_ignore_fss_id = int(previous)
+
     def _sync_bio_system_overview(self) -> None:
         """Снять «сводку после взлёта», когда залочили другую био-планету."""
         if not self.bio_force_system:
@@ -2209,6 +2246,7 @@ class GameState:
             return
         self.bio_force_system = False
         self._bio_ignored_dest_body = None
+        self._bio_ignore_fss_id = None
 
     def _on_supercruiseentry(self, _e: dict) -> None:
         self.mode = "Ship"
@@ -2269,6 +2307,7 @@ class GameState:
         if self.status.body_name and not self.current_body_name:
             self.current_body_name = self.status.body_name
         self._sync_atmosphere()
+        self._note_bio_destination()
         self._sync_bio_system_overview()
         self._sync_travel_tab()
         self._sync_jump_arrow()

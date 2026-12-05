@@ -2630,6 +2630,125 @@ class BioBoardTests(unittest.TestCase):
         headers = [line for line in board.lines if "×" in line.text and "итого" not in line.text]
         self.assertEqual(len(headers), 2)
 
+    def test_clearing_lock_in_fss_returns_system_bio(self):
+        """Сняли лок при открытом FSS: карточка last_fss_body_id больше не держит панель."""
+        state = GameState()
+        self._icy(state, 1, 4)
+        second = self._icy(state, 2, 2)
+        second.name = "Test 2"
+        state.apply_status(
+            {
+                "Flags": 0,
+                "GuiFocus": 9,
+                "Destination": {"System": 1, "Body": 1, "Name": "Test 1"},
+            }
+        )
+        state.last_fss_body_id = 1
+        board = hudmodel.build_bio_board(state)
+        assert board is not None
+        self.assertTrue(board.title.startswith("1 · био ×4"), board.title)
+
+        # лок сняли, FSS остался открыт на том же теле — должна быть сводка
+        state.apply_status({"Flags": 0, "GuiFocus": 9})
+        board = hudmodel.build_bio_board(state)
+        self.assertIsNotNone(board)
+        assert board is not None
+        self.assertEqual(board.title, "биосигналы ×6")
+        headers = [line for line in board.lines if "×" in line.text and "итого" not in line.text]
+        self.assertEqual(len(headers), 2)
+
+    def test_dss_after_clearing_lock_keeps_system_bio(self):
+        """DSS сняли лок → сводка; повторный Status/DSS не возвращает карточку тела."""
+        state = GameState()
+        self._icy(state, 1, 4)
+        second = self._icy(state, 2, 2)
+        second.name = "Test 2"
+        state.apply_status(
+            {
+                "Flags": 0,
+                "GuiFocus": 9,
+                "Destination": {"System": 1, "Body": 1, "Name": "Test 1"},
+            }
+        )
+        state.apply(
+            {
+                "event": "SAASignalsFound",
+                "BodyID": 1,
+                "BodyName": "Test 1",
+                "Signals": [{"Type": "Biological", "Count": 4}],
+                "Genuses": [{"Genus": "$Codex_Ent_Bacterial_Genus_Name;", "Count": 1}],
+            }
+        )
+        state.status.gui_focus = 10
+        board = hudmodel.build_bio_board(state)
+        assert board is not None
+        self.assertTrue(board.title.startswith("1 · био ×4"), board.title)
+
+        state.apply_status({"Flags": 0, "GuiFocus": 10})
+        for _ in range(3):
+            state.apply_status({"Flags": 0, "GuiFocus": 10})
+            board = hudmodel.build_bio_board(state)
+            assert board is not None
+            self.assertEqual(board.title, "биосигналы ×6")
+
+    def test_new_lock_after_clearing_focuses_again(self):
+        """После снятия лока новый лок другой планеты снова даёт её карточку."""
+        state = GameState()
+        self._icy(state, 1, 4)
+        second = self._icy(state, 2, 2)
+        second.name = "Test 2"
+        state.apply_status(
+            {
+                "Flags": 0,
+                "GuiFocus": 9,
+                "Destination": {"System": 1, "Body": 1, "Name": "Test 1"},
+            }
+        )
+        state.apply_status({"Flags": 0, "GuiFocus": 9})
+        board = hudmodel.build_bio_board(state)
+        assert board is not None
+        self.assertEqual(board.title, "биосигналы ×6")
+
+        state.apply_status(
+            {
+                "Flags": 0,
+                "GuiFocus": 9,
+                "Destination": {"System": 1, "Body": 2, "Name": "Test 2"},
+            }
+        )
+        board = hudmodel.build_bio_board(state)
+        assert board is not None
+        self.assertTrue(board.title.startswith("2 · био ×2"), board.title)
+
+    def test_manual_reset_shows_all_bio(self):
+        """F11/трей: сброс возвращает сводку, даже если FSS держит карточку тела."""
+        state = GameState()
+        self._icy(state, 1, 4)
+        self._icy(state, 2, 2)
+        state.last_fss_body_id = 1
+        state.status.gui_focus = 9
+        board = hudmodel.build_bio_board(state)
+        assert board is not None
+        self.assertTrue(board.title.startswith("1 · био ×4"), board.title)
+
+        state.reset_bio_overview()
+        board = hudmodel.build_bio_board(state)
+        assert board is not None
+        self.assertEqual(board.title, "биосигналы ×6")
+
+        # новый FSS по другому телу — карточка снова работает
+        state.apply(
+            {
+                "event": "FSSBodySignals",
+                "BodyID": 2,
+                "BodyName": "Test 2",
+                "Signals": [{"Type": "Biological", "Count": 2}],
+            }
+        )
+        board = hudmodel.build_bio_board(state)
+        assert board is not None
+        self.assertTrue(board.title.startswith("2 · био ×2"), board.title)
+
     def test_star_lock_shows_all_system_bio(self):
         """Лок звезды (Destination.Body = 0) → слева все био системы, не одна планета."""
         from edhud.model import FLAG_HAS_LAT_LONG

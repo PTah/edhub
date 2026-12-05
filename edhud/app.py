@@ -727,6 +727,7 @@ class App:
             0x77: lambda: self._ui(self.toggle_expanded),  # F8
             0x78: lambda: self._ui(self.toggle_click_through),  # F9
             0x79: lambda: self._ui(self.toggle_visible),  # F10
+            0x7A: lambda: self._ui(self.reset_bio_view),  # F11
             0x7B: lambda: self._ui(self.request_quit),  # F12
         }
         self.hotkeys = Hotkeys(bindings)
@@ -786,6 +787,7 @@ class App:
             tray.ID_TOGGLE_MAIN: self.toggle_mainwindow,
             tray.ID_TOGGLE_EXPANDED: self.toggle_expanded,
             tray.ID_TOGGLE_CLICK: self.toggle_click_through,
+            tray.ID_BIO_OVERVIEW: self.reset_bio_view,
             tray.ID_OPEN_SPANSH: self.open_spansh_system,
             tray.ID_OPEN_EDSM: self.open_edsm_system,
             tray.ID_OPEN_MAP: self.open_spansh_map,
@@ -805,6 +807,12 @@ class App:
     def toggle_expanded(self) -> None:
         self.expanded = not self.expanded
         self.cfg.expanded = self.expanded
+
+    def reset_bio_view(self) -> None:
+        """F11: вернуть панель био к сводке всех планет системы."""
+        self.state.reset_bio_overview()
+        if self.overlay is not None:
+            self.overlay.set_bio(hudmodel.build_bio_board(self.state))
 
     def toggle_click_through(self) -> None:
         self.cfg.click_through = not self.cfg.click_through

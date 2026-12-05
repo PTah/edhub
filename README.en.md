@@ -41,7 +41,8 @@ session: 2 jumps · scan 120 Kcr · DSS 1.3 Mcr · bio ≈1.69 Mcr
 
 * **Top overlay**: centered strip, transparency/colors/font in config. Windows tray
   icon (overlay, Spansh/EDSM map, settings, quit); `F8` details, `F9` click-through,
-  `F10` show/hide, `F12` quit. Panels show **only in-game in space**; on planet /
+  `F10` show/hide, `F11` bio back to all planets in the system, `F12` quit. Panels
+  show **only in-game in space**; on planet /
   SRV / on-foot the dashboard dims; bio panel stays visible. Game-running is
   detected via fresh `Status.json`. Summary window keeps bodies + route.
 * **Bio signals** (left panel): species with prices, first-logged ×5, sample radar,

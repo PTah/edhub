@@ -824,6 +824,20 @@ def _hard_on_body(state: GameState) -> bool:
     return bool(status.landed or status.srv or status.glide or state.mode == "OnFoot")
 
 
+def _fss_card_body(state: GameState, own: dict[int, Body]) -> Body | None:
+    """Карточка тела, выбранного в FSS, если её ещё держим.
+
+    Лок сняли / нажали сброс — карточку этого тела больше не показываем:
+    иначе панель остаётся на одной планете, хотя игрок вернулся к списку.
+    """
+    last = own.get(state.last_fss_body_id or -1)
+    if last is None:
+        return None
+    if state.last_fss_body_id == getattr(state, "_bio_ignore_fss_id", None):
+        return None
+    return last
+
+
 def _focus_bio_body(state: GameState) -> Body | None:
     """Планета, чьи виды показывать вместо сводки системы.
 
@@ -852,15 +866,13 @@ def _focus_bio_body(state: GameState) -> Body | None:
     if status.destination_body == 0:
         return None
 
-    # после взлёта / LeaveBody: рядом с телом — ещё карточка; иначе сводка
+    # после взлёта / LeaveBody / снятия лока: рядом с телом — ещё карточка; иначе сводка
     # (залипший Destination той же планеты здесь игнорируется)
     if force_system:
         if here is not None:
             return here if _has_bio(here) else None
         if status.gui_focus == 9:
-            last = own.get(state.last_fss_body_id or -1)
-            if last is not None:
-                return last
+            return _fss_card_body(state, own)
         return None
 
     locked = _destination_bio_body(state, own)
@@ -868,9 +880,7 @@ def _focus_bio_body(state: GameState) -> Body | None:
         return locked
 
     if status.gui_focus == 9:
-        last = own.get(state.last_fss_body_id or -1)
-        if last is not None:
-            return last
+        return _fss_card_body(state, own)
     return None
 
 

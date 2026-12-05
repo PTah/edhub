@@ -58,6 +58,7 @@ ID_OPEN_MAP = 1007
 ID_SETTINGS = 1008
 ID_OPEN_CONFIG = 1009
 ID_CHECK_UPDATE = 1010
+ID_BIO_OVERVIEW = 1011
 ID_QUIT = 1099
 
 # 64-bit: указатели, не c_long
@@ -352,6 +353,7 @@ class TrayIcon(threading.Thread):
         item(ID_TOGGLE_MAIN, t("tray.main"), main_visible)
         item(ID_TOGGLE_EXPANDED, t("tray.details"), expanded)
         item(ID_TOGGLE_CLICK, t("tray.click"), click_through)
+        item(ID_BIO_OVERVIEW, t("tray.bio_overview"))
         user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
         item(ID_OPEN_SPANSH, t("tray.spansh"))
         item(ID_OPEN_EDSM, t("tray.edsm"))
