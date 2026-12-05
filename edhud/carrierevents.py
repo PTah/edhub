@@ -20,6 +20,9 @@ class CarrierEventTracker:
         self._cooldown_until: float | None = None
         self._system: str | None = None
         self._armed = False
+        # один раз на каждый DepartureTime / каждый конец кулдауна
+        self._jump_sounded_for: float | None = None
+        self._cooldown_sounded_for: float | None = None
 
     def configure(self, cfg) -> None:
         self.enabled = bool(getattr(cfg, "carrier_sounds_enabled", False))
@@ -44,6 +47,11 @@ class CarrierEventTracker:
     def arm(self) -> None:
         """Включить после replay журнала: старое прошлое не озвучиваем."""
         self._armed = True
+        # уже идущий кулдаун/ожидание прыжка не озвучиваем задним числом
+        if self._departure is not None and self._pending:
+            self._jump_sounded_for = float(self._departure)
+        if self._cooldown_until is not None:
+            self._cooldown_sounded_for = float(self._cooldown_until)
 
     def _allowed(self, key: str) -> bool:
         if not self.enabled:
@@ -78,24 +86,41 @@ class CarrierEventTracker:
             # 1) заложили прыжок — «двойная склянка»
             if pending and (not was_pending or departure != was_departure):
                 sounds.append(carriersound.PREPARE)
-            # 2) момент отправления прошёл: у нас есть pending и мы его ждали
-            if (
+                # новый DepartureTime — можно снова озвучить прыжок в T=0
+                if departure is not None:
+                    self._jump_sounded_for = None
+
+            # 2) таймер до старта стал 0 (ещё pending) ИЛИ pending сняли после отправления
+            dep_for_jump = None
+            if pending and departure is not None and float(now) >= float(departure):
+                dep_for_jump = float(departure)
+            elif (
                 was_pending
                 and not pending
                 and was_departure is not None
                 and float(now) >= float(was_departure) - 1.0
             ):
+                dep_for_jump = float(was_departure)
+            if dep_for_jump is not None and self._jump_sounded_for != dep_for_jump:
                 sounds.append(carriersound.JUMP)
+                self._jump_sounded_for = dep_for_jump
+
             # 3) носитель оказался в другой системе — «аплодисменты»
             if was_system and system and str(system).casefold() != str(was_system).casefold():
                 sounds.append(carriersound.ARRIVE)
-            # 4) кулдаун был и закончился — «пар»
+
+            # 4) кулдаун закончился — один раз на этот cooldown_until
+            cool = was_cooldown if was_cooldown is not None else None
+            if cool is None and cooldown is not None and float(cooldown) <= float(now):
+                # кулдаун уже истёк в момент появления — не орём (replay/arm)
+                cool = None
             if (
-                was_cooldown is not None
-                and float(now) >= float(was_cooldown)
-                and (cooldown is None or float(cooldown) <= float(now))
+                cool is not None
+                and float(now) >= float(cool)
+                and self._cooldown_sounded_for != float(cool)
             ):
                 sounds.append(carriersound.COOLDOWN)
+                self._cooldown_sounded_for = float(cool)
 
         self._remember(pending, departure, cooldown, system)
         return [key for key in sounds if self._allowed(key)]

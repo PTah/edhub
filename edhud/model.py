@@ -1512,8 +1512,9 @@ class GameState:
         dep = self.carrier.jump_departure
         if dep is None or not self.carrier.jump_dest_system:
             return False
-        # небольшой запас: не сбрасывать «готовится» из‑за рассинхрона часов
-        if time.time() < dep + 30.0:
+        # небольшой запас на рассинхрон часов; раньше ждали 30 с — UI уже показывал 0:00,
+        # а звук/смена системы опаздывали на полминуты
+        if time.time() < float(dep) + 2.0:
             return False
         system = self.carrier.jump_dest_system
         address = self.carrier.jump_dest_address

@@ -88,23 +88,40 @@ class CarrierEventTests(unittest.TestCase):
         self.assertIn(carriersound.JUMP, sounds)
         self.assertIn(carriersound.ARRIVE, sounds)
 
+    def test_jump_at_countdown_zero_while_still_pending(self) -> None:
+        """Ревун в T=0, пока UI ещё показывает «готовится», pending не снят."""
+        tracker = make_tracker()
+        carrier = FakeCarrier(system="From", jump_dest_system="To", jump_departure=1100.0)
+        tracker.poll(carrier, now=1000.0)
+        self.assertEqual(tracker.poll(carrier, now=1099.0), [])
+        self.assertEqual(tracker.poll(carrier, now=1100.0), [carriersound.JUMP])
+        # пока pending висит — больше не орём
+        self.assertEqual(tracker.poll(carrier, now=1101.0), [])
+        self.assertEqual(tracker.poll(carrier, now=1120.0), [])
+        # снятие pending + смена системы → только прибытие (прыжок уже был)
+        carrier.jump_dest_system = None
+        carrier.jump_departure = None
+        carrier.system = "To"
+        carrier.jump_cooldown_until = 1400.0
+        self.assertEqual(tracker.poll(carrier, now=1122.0), [carriersound.ARRIVE])
+
     def test_no_sounds_when_nothing_changed(self) -> None:
         tracker = make_tracker()
         carrier = FakeCarrier(system="Here", jump_cooldown_until=1400.0)
         self.assertEqual(tracker.poll(carrier, now=1000.0), [])
         self.assertEqual(tracker.poll(carrier, now=1001.0), [])
 
-    def test_cooldown_end_plays_steam(self) -> None:
+    def test_cooldown_end_plays_steam_once(self) -> None:
         tracker = make_tracker()
         carrier = FakeCarrier(system="Here", jump_cooldown_until=1400.0)
         tracker.poll(carrier, now=1000.0)
-        # модель сама обнуляет кулдаун по истечении
-        carrier.jump_cooldown_until = None
-        self.assertEqual(tracker.poll(carrier, now=1401.0), [carriersound.COOLDOWN])
+        # поле может оставаться в прошлом — звук один раз при пересечении порога
+        self.assertEqual(tracker.poll(carrier, now=1400.0), [carriersound.COOLDOWN])
+        self.assertEqual(tracker.poll(carrier, now=1401.0), [])
+        self.assertEqual(tracker.poll(carrier, now=1500.0), [])
 
     def test_arm_prevents_replay_of_old_state(self) -> None:
         """После replay журнала старый прыжок не должен звучать."""
-        tracker = make_tracker()
         carrier = FakeCarrier(system="A", jump_dest_system="B", jump_departure=1100.0)
         # ещё не arm — состояние только запоминается
         tracker2 = carrierevents.CarrierEventTracker()
@@ -126,7 +143,8 @@ class CarrierEventTests(unittest.TestCase):
         self.assertEqual(tracker2.poll(carrier, now=1000.0), [])
         tracker2.arm()
         self.assertEqual(tracker2.poll(carrier, now=1001.0), [])
-        del tracker
+        # DepartureTime уже в прошлом на момент arm — не орём задним числом
+        self.assertEqual(tracker2.poll(carrier, now=1200.0), [])
 
     def test_unknown_carrier_is_silent(self) -> None:
         tracker = make_tracker()

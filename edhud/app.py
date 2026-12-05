@@ -383,6 +383,8 @@ class App:
             self.hotspot_store.harvest(self.state)
             # остаток трития носителя переживает перезапуск (carrier.json)
             self.carrier_fuel.remember(self.state.carrier)
+            # сначала дотягиваем прыжок по DepartureTime — потом звуки видят новый state
+            self.state.apply_due_carrier_jump()
             # звуки карриера: готовится / прыгнул / прибыл / остыл
             self._poll_carrier_sounds()
             # статистика сессии (по файлу журнала) — раз в полминуты на диск
