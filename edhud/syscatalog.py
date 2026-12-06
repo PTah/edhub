@@ -17,8 +17,11 @@ procgen даёт *возможные* имена (`Eord Prau CU-O a46-15` и т.
 """
 from __future__ import annotations
 
+import heapq
+import itertools
 import json
 import math
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -39,6 +42,8 @@ RECENT_TTL = 300.0
 RECENT_MAX = 48
 # 30 000 систем ≈ 10–12 МБ в памяти; старые вытесняются
 CACHE_MAX = 30_000
+# вытесняем пачкой, чтобы не пересобирать индекс на каждой вставке
+EVICT_BATCH = 2_000
 # если в кэше уже столько кандидатов слоя — сеть не нужна вовсе
 CACHE_ENOUGH = 25
 # компактируем журнал, когда он вырос вдвое против живых записей
@@ -69,6 +74,11 @@ _PENDING: list[CatalogSystem] = []
 _DIRTY = False
 _LAST_FLUSH = 0.0
 _RECENT: dict[tuple, tuple[float, list[CatalogSystem]]] = {}
+# id64 систем, которых в каталоге заведомо нет: не спрашиваем повторно
+_MISSING: set[str] = set()
+# расчёт маршрута идёт в фоновом потоке, save() — из UI: доступ к кэшу и
+# журналу синхронизируем, чтобы не порвать файл и не уронить программу
+_LOCK = threading.RLock()
 
 
 def _key(name: str) -> str:
@@ -162,66 +172,76 @@ def _index_add(system: CatalogSystem) -> None:
 
 
 def _evict_if_needed() -> None:
-    """Не даём кэшу расти бесконечно: выкидываем самые старые записи."""
+    """Не даём кэшу расти бесконечно: выкидываем самые старые записи пачкой.
+
+    Важно: вытесняем сразу крупной пачкой, а не по одной записи — иначе индекс
+    пересобирался бы на каждой вставке и всё превращалось в квадратичное время.
+    """
     global _INDEX
     cache = _load()
     if len(cache) <= CACHE_MAX:
         return
-    excess = len(cache) - CACHE_MAX
-    for key in list(cache)[:excess]:
+    drop = len(cache) - CACHE_MAX + EVICT_BATCH
+    # ключи собираем заранее (dict нельзя менять во время обхода), но только
+    # нужное количество — без полного списка на 30 000 строк при каждом сбросе
+    keys = list(itertools.islice(cache, drop))
+    for key in keys:
         cache.pop(key, None)
-    _INDEX = None  # индексы пересоберём лениво
+    _INDEX = None  # индекс пересоберём лениво, один раз на пачку
 
 
 def _flush(force: bool = False) -> None:
     """Дописать новые системы в журнал (дозапись, без перезаписи всего файла)."""
     global _DIRTY, _LAST_FLUSH, _PENDING
-    if not _PENDING and not _DIRTY:
-        return
-    now = time.time()
-    if not force and now - _LAST_FLUSH < FLUSH_INTERVAL:
-        return
-    path = cache_path()
-    pending, _PENDING = _PENDING, []
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if pending:
-            with path.open("a", encoding="utf-8") as out:
-                for system in pending:
-                    out.write(
-                        json.dumps(
-                            {
-                                "name": system.name,
-                                "pos": list(system.pos),
-                                "id64": system.address,
-                                "permit": system.needs_permit,
-                            },
-                            ensure_ascii=False,
+    with _LOCK:
+        if not _PENDING and not _DIRTY:
+            return
+        now = time.time()
+        if not force and now - _LAST_FLUSH < FLUSH_INTERVAL:
+            return
+        path = cache_path()
+        pending, _PENDING = _PENDING, []
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if pending:
+                with path.open("a", encoding="utf-8") as out:
+                    for system in pending:
+                        out.write(
+                            json.dumps(
+                                {
+                                    "name": system.name,
+                                    "pos": list(system.pos),
+                                    "id64": system.address,
+                                    "permit": system.needs_permit,
+                                },
+                                ensure_ascii=False,
+                            )
+                            + "\n"
                         )
-                        + "\n"
-                    )
-        _LAST_FLUSH = now
-        _DIRTY = False
-        _compact_if_needed(path)
-    except OSError:
-        return
+            _LAST_FLUSH = now
+            _DIRTY = False
+            _compact_if_needed(path)
+        except OSError:
+            return
 
 
 def _compact_if_needed(path: Path) -> None:
-    """Когда в журнале много дублей — переписываем его живыми записями."""
+    """Переписать журнал, только если в нём много дублей.
+
+    Важно: проверка строго по отношению «строк к живым системам». Раньше любое
+    превышение 5000 строк или 1.5 МБ запускало полную перезапись файла на
+    каждом сбросе — лишняя нагрузка на диск каждые 10 секунд.
+    """
+    cache = _load()
     try:
         lines = 0
         with path.open("r", encoding="utf-8", errors="replace") as source:
             for _line in source:
                 lines += 1
-        size = path.stat().st_size
     except OSError:
         return
-    cache = _load()
-    # достаточно большой журнал или явное преобладание дублей
-    if lines < 5000 and size < 1_500_000:
-        if lines < max(1000, len(cache) * COMPACT_FACTOR):
-            return
+    if lines < max(2000, len(cache) * COMPACT_FACTOR):
+        return
     tmp = path.with_suffix(".tmp")
     try:
         with tmp.open("w", encoding="utf-8") as out:
@@ -254,14 +274,15 @@ def remember(system: CatalogSystem) -> None:
     key = _key(system.name)
     if not key:
         return
-    cache = _load()
-    if cache.get(key) == system:
-        return
-    cache[key] = system
-    _PENDING.append(system)
-    _DIRTY = True
-    _index_add(system)
-    _evict_if_needed()
+    with _LOCK:
+        cache = _load()
+        if cache.get(key) == system:
+            return
+        cache[key] = system
+        _PENDING.append(system)
+        _DIRTY = True
+        _index_add(system)
+        _evict_if_needed()
 
 
 def known_count() -> int:
@@ -275,12 +296,15 @@ def clear_recent() -> None:
 
 
 def reload() -> None:
-    """Перечитать кэш с диска (для тестов)."""
+    """Перечитать кэш с диска, отбросив несохранённое (для тестов)."""
     global _CACHE, _INDEX, _PENDING, _DIRTY
-    _CACHE = None
-    _INDEX = None
-    _PENDING = []
-    _DIRTY = False
+    with _LOCK:
+        # НЕ сохраняем: иначе отложенные записи уедут в новый путь кэша
+        _CACHE = None
+        _INDEX = None
+        _PENDING = []
+        _DIRTY = False
+        _MISSING.clear()
 
 
 def _recent_get(key):
@@ -342,7 +366,7 @@ def lookup(name: str, *, allow_network: bool = True, timeout: float = 20.0) -> C
     cached = _load().get(key)
     if cached is not None:
         return cached
-    if not allow_network:
+    if not allow_network or key in _MISSING:
         return None
     rows = _post({"filters": {"name": {"value": name}}, "size": 20, "page": 0}, timeout=timeout)
     for row in rows:
@@ -351,6 +375,10 @@ def lookup(name: str, *, allow_network: bool = True, timeout: float = 20.0) -> C
             remember(system)
             _flush()
             return system
+    # запоминаем отсутствие: иначе каждый прыжок снова и снова спрашивает Spansh
+    with _LOCK:
+        if len(_MISSING) < 5000:
+            _MISSING.add(key)
     return None
 
 
@@ -359,25 +387,43 @@ def _distance(pos, center) -> float:
 
 
 def _from_cache(center, low: float, high: float, limit: int) -> list[CatalogSystem]:
-    """Системы из кэша в слое — только по соседним ячейкам индекса."""
-    found: list[CatalogSystem] = []
-    reach = int(math.ceil(high / CELL)) + 1
-    base = _cell(center)
+    """Системы из кэша в слое — по ячейкам индекса внутри bbox центра.
+
+    Перебираем не весь индекс и не «куб ячеек целиком» (раньше на слое 499 ly
+    это были сотни тысяч кортежей на каждый прыжок — отсюда тормоза и рост
+    памяти), а только непустые ячейки индекса в габаритах слоя: это обычные
+    обращения к словарю без лишних выделений памяти.
+
+    Раньше здесь же сортировался весь найденный список (тысячи систем на слой),
+    хотя нужны только ``limit`` ближайших — сортируем частично.
+    """
     index = _index()
-    seen_cells: set[tuple[int, int, int]] = set()
-    for dx in range(-reach, reach + 1):
-        for dy in range(-reach, reach + 1):
-            for dz in range(-reach, reach + 1):
-                cell = (base[0] + dx, base[1] + dy, base[2] + dz)
-                if cell in seen_cells:
+    if not index:
+        return []
+    cx, cy, cz = center
+    reach = high + CELL
+    lo_cell = _cell((cx - reach, cy - reach, cz - reach))
+    hi_cell = _cell((cx + reach, cy + reach, cz + reach))
+    found: list[CatalogSystem] = []
+    for ix in range(lo_cell[0], hi_cell[0] + 1):
+        for iy in range(lo_cell[1], hi_cell[1] + 1):
+            for iz in range(lo_cell[2], hi_cell[2] + 1):
+                systems = index.get((ix, iy, iz))
+                if not systems:
                     continue
-                seen_cells.add(cell)
-                for system in index.get(cell, ()):
+                for system in systems:
                     dist = _distance(system.pos, center)
                     if low - 1e-6 <= dist <= high + 1e-6:
                         found.append(system)
-    found.sort(key=lambda item: _distance(item.pos, center), reverse=True)
-    return found[: max(1, int(limit))]
+    if not found:
+        return []
+    # ближайшие к точке поиска — первыми (они и есть лучшие кандидаты)
+    keep = max(1, int(limit))
+    if len(found) > keep:
+        found = heapq.nsmallest(keep, found, key=lambda item: _distance(item.pos, center))
+    else:
+        found.sort(key=lambda item: _distance(item.pos, center))
+    return found
 
 
 def _fetch_near(center, low: float, high: float, limit: int, *, timeout: float) -> list[CatalogSystem]:
@@ -435,7 +481,8 @@ def near(
     low, high = float(min_ly), float(max_ly)
     if high < low:
         low, high = high, low
-    cached = _from_cache((cx, cy, cz), low, high, limit)
+    with _LOCK:
+        cached = _from_cache((cx, cy, cz), low, high, limit)
     if not allow_network:
         return cached
     # в кэше уже достаточно вариантов слоя — сеть не трогаем (быстро и офлайн)
@@ -444,14 +491,15 @@ def near(
     try:
         fetched = _fetch_near((cx, cy, cz), low, high, limit, timeout=timeout)
     except CatalogUnavailable:
+        # сеть отвалилась — работаем на том, что уже в кэше
         if cached:
             return cached
         raise
     if not fetched:
         return cached
-    merged: dict[str, CatalogSystem] = {_key(item.name): item for item in fetched}
-    for item in cached:
-        merged.setdefault(_key(item.name), item)
+    merged: dict[str, CatalogSystem] = {_key(item.name): item for item in cached}
+    for item in fetched:
+        merged[_key(item.name)] = item
     result = list(merged.values())
-    result.sort(key=lambda item: _distance(item.pos, (cx, cy, cz)), reverse=True)
+    result.sort(key=lambda item: _distance(item.pos, (cx, cy, cz)))
     return result[: max(1, int(limit))]

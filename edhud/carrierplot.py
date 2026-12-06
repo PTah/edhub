@@ -297,6 +297,15 @@ def _node_from_catalog(system: syscatalog.CatalogSystem) -> _Node:
     )
 
 
+def _progress_required(remaining: float) -> float:
+    """Минимальный прогресс за прыжок: на коротком остатке не требуем 5 ly.
+
+    Иначе последнее плечо (например, 8 ly из‑за боксельной неопределённости
+    финиша) нельзя разбить и маршрут встаёт в тупик.
+    """
+    return min(MIN_PROGRESS_LY, max(0.5, remaining * 0.25))
+
+
 def _pick_longest_safe_hop(
     prev: _Node,
     end: _Node,
@@ -305,13 +314,14 @@ def _pick_longest_safe_hop(
     remaining: float,
 ) -> _Node | None:
     """Лучший кандидат: ближе всех к финишу, при равных — самый длинный прыжок."""
+    need = _progress_required(remaining)
     safe: list[tuple[tuple, _Node]] = []
     for _score, cand in scored:
         hop = math.dist(prev.pos, cand.pos)
         left = math.dist(cand.pos, end.pos)
-        if left >= remaining - MIN_PROGRESS_LY:
+        if left >= remaining - need:
             continue
-        if hop < MIN_PROGRESS_LY or hop > SAFE_JUMP_LY + 1e-6:
+        if hop < need or hop > SAFE_JUMP_LY + 1e-6:
             continue
         key = (left, -hop, 0.0 if cand.exact else 1.0, cand.name)
         if _can_jump(prev, cand):
@@ -357,15 +367,60 @@ def _find_hop(
             if key in used or key == prev.name.casefold() or key == end.name.casefold():
                 continue
             node = _node_from_catalog(system)
-            if math.dist(node.pos, ideal) > radius + 1e-6:
+            offset = math.dist(node.pos, ideal)
+            if offset > radius + 1e-6:
                 continue
-            scored.append(((math.dist(node.pos, ideal), 0.0), node))
+            scored.append(((offset, 0.0), node))
         picked = _pick_longest_safe_hop(prev, end, scored, remaining=remaining)
         if picked is not None:
             return picked
+    # ни в одном слое нет системы, приближающей к цели: берём лучшую ближнюю,
+    # чтобы не вставать намертво (например, у плотного скопления систем)
+    fallback = _fallback_hop(prev, end, used, allow_network=allow_network)
+    if fallback is not None:
+        return fallback
     raise RuntimeError(
         t("carrier.no_hop", prev=prev.name, end=end.name, remaining=f"{remaining:.0f}")
     )
+
+
+def _fallback_hop(
+    prev: _Node,
+    end: _Node,
+    used: set[str],
+    *,
+    allow_network: bool,
+) -> _Node | None:
+    """Запасной вариант: реальная система, которая всё-таки приближает к цели.
+
+    Слои вдоль луча — это точки на прямой; настоящая система может лежать
+    сбоку и при этом быть ближе к финишу. Здесь ищем в пределах одного
+    безопасного прыжка вокруг ``prev`` и берём ту, что сильнее сокращает путь.
+    Обязательное условие — прогресс: иначе маршрут зациклится.
+    """
+    remaining = math.dist(prev.pos, end.pos)
+    try:
+        systems = _catalog_shell(prev.pos, MIN_PROGRESS_LY, SAFE_JUMP_LY, allow_network=allow_network)
+    except syscatalog.CatalogUnavailable:
+        return None
+    best: tuple[tuple, _Node] | None = None
+    for system in systems:
+        if system.needs_permit:
+            continue
+        key = system.name.casefold()
+        if key in used or key == prev.name.casefold() or key == end.name.casefold():
+            continue
+        node = _node_from_catalog(system)
+        if not _can_jump(prev, node):
+            continue
+        left = math.dist(node.pos, end.pos)
+        if left >= remaining - _progress_required(remaining):
+            continue
+        hop = math.dist(prev.pos, node.pos)
+        score = (left, -hop, node.name)
+        if best is None or score < best[0]:
+            best = (score, node)
+    return best[1] if best is not None else None
 
 
 def _build_path(
@@ -410,6 +465,7 @@ def _apply_fuel(
     fuel_loaded: float,
     tritium_stored: float,
     calculate_starting_fuel: bool,
+    destination_names: set[str] | None = None,
 ) -> list:
     from .carrierroute import CarrierJump
 
@@ -432,6 +488,7 @@ def _apply_fuel(
         tank = min(MAX_FUEL_TANK, max(float(fuel_loaded), total))
 
     jumps: list[CarrierJump] = []
+    goals = {name.casefold() for name in (destination_names or ())}
     dist_left = [0.0] * len(nodes)
     for index in range(len(nodes) - 2, -1, -1):
         dist_left[index] = dist_left[index + 1] + math.dist(nodes[index].pos, nodes[index + 1].pos)
@@ -479,7 +536,8 @@ def _apply_fuel(
                 restock_amount=restock,
                 address=node.address,
                 star_pos=node.pos,
-                is_destination=index == len(nodes) - 1,
+                is_destination=(index == len(nodes) - 1)
+                or (node.name.casefold() in goals and index > 0),
                 approx=not (prev.exact and node.exact),
             )
         )
@@ -552,6 +610,7 @@ def plot_carrier_route_local(
         fuel_loaded=fuel,
         tritium_stored=tritium_stored,
         calculate_starting_fuel=calculate_starting_fuel,
+        destination_names={goal.name for goal in goals},
     )
     return CarrierRouteResult(
         jumps=jumps,
