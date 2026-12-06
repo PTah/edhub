@@ -1,11 +1,14 @@
-"""Локальный маршрут флотоносца: procgen / боксели, без Spansh.
+"""Маршрут флотоносца: только реальные системы каталога + свои расчёты трития.
 
-Прыжок носителя ≤ 500 ly; промежуточные точки тянем к ≈499 ly (как Spansh),
-но только если худший угол бокселя всё ещё ≤ 499. Предпочитаем мелкие
-mass-code (0–1): меньше неопределённость → длиннее безопасное плечо.
+Прыжок носителя возможен лишь в существующую систему. Раньше промежуточные
+точки генерировались по боксельной сетке id64 и получались имена вида
+`Eord Prau CU-O a46-15`, которых в игре нет вовсе — маршрут был бесполезен.
+Теперь промежуточные точки берутся из каталога реально открытых систем
+(``syscatalog`` → Spansh), поэтому все имена в таблице существуют.
 
-Координаты — точные из кэша/EDSM при наличии; иначе расчёт по id64.
-Тритий — ``carrier.jump_tritium_cost``.
+procgen остаётся только для оценки координат старта/финиша, если их нет в
+каталоге: такие точки получают запас по mass code и не попадают в середину
+маршрута.
 """
 from __future__ import annotations
 
@@ -13,8 +16,9 @@ import math
 from dataclasses import dataclass
 from typing import Callable
 
-from . import galaxy, procgen, syspos
+from . import galaxy, procgen, syscatalog, syspos
 from .carrier import jump_tritium_cost
+from .i18n import t
 
 MAX_FUEL_TANK = 1000.0
 MAX_JUMP_LY = 500.0
@@ -22,14 +26,24 @@ MAX_JUMP_LY = 500.0
 SAFE_JUMP_LY = MAX_JUMP_LY - 1.0
 # Насколько может врать РАСЧЁТ координаты по id64 — измерено по 4267 системам
 # из журналов (7 % систем считаются неверно, ошибки до 145 ly). Запас берётся
-# по mass code обоих концов плеча: позиция может съехать, и прыжок не пройдёт.
+# по mass code обоих концов плеча.
 PROCGEN_ERROR_BY_MC = {0: 12.0, 1: 25.0, 2: 50.0, 3: 100.0, 4: 150.0}
 PROCGEN_ERROR_MAX = 200.0
-# сколько лучших кандидатов уточняем по кэшу/EDSM за один шаг
-CANDIDATE_CHECKS = 24
-# только мелкие боксели на промежуточных: иначе `_can_jump` режет плечо до ~450 ly
-PREFERRED_MASS_CODES = (0, 1)
-FALLBACK_MASS_CODES = (0, 1, 2)
+# сколько систем просить у каталога на один прыжок
+CATALOG_LIMIT = 200
+# точки на луче к цели и радиусы поиска вокруг них: сначала почти 499 ly,
+# потом всё ближе к текущей системе (радиус растёт — короче прыжок, но есть
+# куда прыгнуть, если в идеальной точке пусто)
+_HOP_PROBES = (
+    (0.985, 25.0),
+    (0.95, 45.0),
+    (0.90, 70.0),
+    (0.80, 100.0),
+    (0.65, 135.0),
+    (0.50, 175.0),
+)
+# минимальный «осмысленный» прогресс: ближе этого прыжок не приближает
+MIN_PROGRESS_LY = 5.0
 _GALAXY_ORIGIN = (49985.0, 40985.0, 24105.0)
 
 # рукописные/permit-системы: имя → (x,y,z[, id64])
@@ -40,15 +54,21 @@ KNOWN_POS: dict[str, tuple[float, float, float, int | None]] = {
 }
 
 
+class CatalogUnavailable(RuntimeError):
+    """Каталог реальных систем недоступен (нет сети и пустой локальный кэш)."""
+
+
 @dataclass
 class _Node:
     name: str
     pos: tuple[float, float, float]
     address: int | None = None
-    # координаты известны точно: журнал игры / кэш / EDSM
+    # координаты известны точно: журнал игры / кэш / EDSM / каталог систем
     exact: bool = False
     # mass code системы — задаёт, насколько может врать расчёт по id64
     mass_code: int | None = None
+    # система требует пропуск — носитель туда не прыгнет
+    permit: bool = False
 
 
 def _normalize(name: str) -> str:
@@ -76,8 +96,9 @@ def resolve_system(
     hint_pos: tuple[float, float, float] | None = None,
     hint_id64: int | None = None,
     use_edsm: bool = False,
+    allow_network: bool = True,
 ) -> _Node:
-    """Имя → узел с координатами (точные EDSM/кэш → подсказка → procgen)."""
+    """Имя → узел с координатами (журнал/кэш/каталог/EDSM → procgen)."""
     text = _normalize(name)
     if not text:
         raise RuntimeError("пустое имя системы")
@@ -94,7 +115,7 @@ def resolve_system(
             pass
 
     if hint_pos is not None:
-        # координаты пришли из журнала игры / Spansh — они точные
+        # координаты пришли из журнала игры — они точные
         return _Node(
             text,
             (float(hint_pos[0]), float(hint_pos[1]), float(hint_pos[2])),
@@ -119,15 +140,32 @@ def resolve_system(
             mass_code=_mass_code(address),
         )
 
+    # каталог реальных систем: имя и координаты оттуда — из игры
+    if allow_network:
+        try:
+            found = syscatalog.lookup(text)
+        except syscatalog.CatalogUnavailable:
+            found = None
+        if found is not None:
+            syspos.remember(found.name, found.pos)
+            return _Node(
+                found.name,
+                found.pos,
+                found.address or address,
+                exact=True,
+                mass_code=_mass_code(found.address),
+                permit=found.needs_permit,
+            )
+
     if address is None:
         raise RuntimeError(
-            f"нет координат для «{text}» — укажите процедурное имя или систему с известной позицией"
+            t("carrier.unknown_system", name=text)
         )
     pos, kind = galaxy.id64_position_kind(address)
     if pos is None:
-        raise RuntimeError(f"не удалось получить XYZ для «{text}»")
+        raise RuntimeError(t("carrier.unknown_system", name=text))
     # «exact» здесь означает лишь, что позиция посчитана одним и тем же путём:
-    # алгоритм всё равно ошибается на 7 % систем, поэтому запас считаем по mc
+    # алгоритм ошибается на 7 % систем, поэтому запас считаем по mc
     return _Node(
         text,
         (float(pos[0]), float(pos[1]), float(pos[2])),
@@ -137,59 +175,8 @@ def resolve_system(
     )
 
 
-def _candidate_systems(
-    target: tuple[float, float, float],
-    *,
-    mass_codes: tuple[int, ...] = PREFERRED_MASS_CODES,
-    ring: int = 2,
-    max_serial: int = 20,
-) -> list[_Node]:
-    """Процедурные системы вокруг точки (сначала мелкие боксели — точнее прыжок)."""
-    found: list[_Node] = []
-    seen: set[int] = set()
-    for mc in mass_codes:
-        xb0, yb0, zb0 = boxel_indices(target, mc)
-        for dx in range(-ring, ring + 1):
-            for dy in range(-ring, ring + 1):
-                for dz in range(-ring, ring + 1):
-                    xb, yb, zb = xb0 + dx, yb0 + dy, zb0 + dz
-                    if xb < 0 or yb < 0 or zb < 0:
-                        continue
-                    for serial in range(max_serial):
-                        try:
-                            id64 = procgen.pack_id64(mc, xb, yb, zb, serial)
-                        except ValueError:
-                            break
-                        if id64 in seen:
-                            continue
-                        seen.add(id64)
-                        pos, _kind = galaxy.id64_position_kind(id64)
-                        if pos is None:
-                            continue
-                        try:
-                            name = procgen.procedural_name(id64)
-                        except (ValueError, OSError):
-                            continue
-                        found.append(
-                            _Node(
-                                name,
-                                (float(pos[0]), float(pos[1]), float(pos[2])),
-                                id64,
-                                # расчёт по id64 — не точное знание, запас по mc
-                                exact=False,
-                                mass_code=mc,
-                            )
-                        )
-    return found
-
-
 def _error_radius(*nodes: _Node) -> float:
-    """Насколько может врать расчёт позиций этих узлов (ly).
-
-    Точные координаты (журнал/кэш/EDSM) не врут вовсе. Для расчётных без id64
-    берём измеренный максимум ошибки по mass code. Если id64 есть — лучше
-    считать по бокселю (`_max_distance`): система обязана лежать внутри него.
-    """
+    """Насколько может врать расчёт позиций этих узлов (ly)."""
     worst = 0.0
     for node in nodes:
         if node.exact:
@@ -250,12 +237,7 @@ def _max_distance(a: _Node, b: _Node) -> float:
 
 
 def _leg_limit(*nodes: _Node) -> float:
-    """Безопасная номинальная длина прыжка для пары узлов.
-
-    Раньше из 499 всегда вычитали запас по mc (для mc=1 → 474), и все плечи
-    в таблице становились «473.6». Теперь: если известны боксели, запас =
-    насколько худший угол дальше номинала — часто это 5–20 ly, а не фиксированные 25.
-    """
+    """Безопасная номинальная длина прыжка для пары узлов."""
     if len(nodes) >= 2:
         left, right = nodes[0], nodes[-1]
         nominal = math.dist(left.pos, right.pos)
@@ -270,80 +252,49 @@ def _can_jump(a: _Node, b: _Node) -> bool:
     return _max_distance(a, b) <= SAFE_JUMP_LY + 1e-6
 
 
-def _verified(nodes: list[_Node], *, use_edsm: bool, timeout: float = 12.0) -> None:
-    """Подтянуть точные координаты для узлов, где их ещё нет (один запрос на всех)."""
-    if not use_edsm:
-        return
-    targets = [node for node in nodes if not node.exact]
-    if not targets:
-        return
-    try:
-        found = syspos.lookup_many([node.name for node in targets], timeout=timeout)
-    except Exception:
-        return
-    for node in targets:
-        pos = found.get(" ".join(node.name.split()).casefold())
-        if pos is None:
-            continue
-        node.pos = (float(pos[0]), float(pos[1]), float(pos[2]))
-        node.exact = True
-
-
-def _hop_step_targets(remaining: float) -> list[float]:
-    """Целевые длины плеча: сначала почти 499 ly, потом чуть короче."""
-    cap = min(SAFE_JUMP_LY - 0.25, max(0.0, remaining - 0.5))
-    if cap < 5.0:
-        return []
-    steps: list[float] = []
-    for cut in (0.0, 10.0, 25.0, 45.0):
-        value = cap - cut
-        if value < 120.0:
-            break
-        steps.append(value)
-    return steps or [cap]
-
-
-def _collect_hop_candidates(
-    prev: _Node,
-    end: _Node,
-    used: set[str],
+def _catalog_shell(
+    center: tuple[float, float, float],
+    low: float,
+    high: float,
     *,
-    remaining: float,
-) -> list[tuple[tuple, _Node]]:
-    """Кандидаты вокруг нескольких идеальных точек на луче к финишу."""
-    ux = (end.pos[0] - prev.pos[0]) / remaining
-    uy = (end.pos[1] - prev.pos[1]) / remaining
-    uz = (end.pos[2] - prev.pos[2]) / remaining
-    scored: list[tuple[tuple, _Node]] = []
-    seen: set[str] = set()
+    allow_network: bool,
+    timeout: float = 25.0,
+) -> list[syscatalog.CatalogSystem]:
+    """Реальные системы в кольце ``low…high`` вокруг точки (см. `syscatalog`)."""
+    return syscatalog.near(
+        center,
+        min_ly=low,
+        max_ly=high,
+        limit=CATALOG_LIMIT,
+        allow_network=allow_network,
+        timeout=timeout,
+    )
 
-    def _absorb(step: float, *, mass_codes: tuple[int, ...], ring: int, serial: int) -> None:
-        ideal = (prev.pos[0] + ux * step, prev.pos[1] + uy * step, prev.pos[2] + uz * step)
-        for cand in _candidate_systems(ideal, mass_codes=mass_codes, ring=ring, max_serial=serial):
-            key = cand.name.casefold()
-            if key in used or key == prev.name.casefold() or key in seen:
-                continue
-            hop = math.dist(prev.pos, cand.pos)
-            if hop < 5.0 or hop > SAFE_JUMP_LY + 1e-6:
-                continue
-            left = math.dist(cand.pos, end.pos)
-            if left >= remaining - 0.5:
-                continue
-            seen.add(key)
-            # mc в tie-break: мелкий боксель → следующий прыжок тоже сможет быть длинным
-            mc = 9 if cand.mass_code is None else int(cand.mass_code)
-            scored.append(((-hop, mc, left, abs(hop - step), math.dist(cand.pos, ideal)), cand))
 
-    steps = _hop_step_targets(remaining)
-    for index, step in enumerate(steps):
-        ring = 2 if index < 2 else 1
-        _absorb(step, mass_codes=PREFERRED_MASS_CODES, ring=ring, serial=18)
-    # мало длинных кандидатов — подмешиваем mc=2
-    longish = sum(1 for _score, cand in scored if math.dist(prev.pos, cand.pos) >= 480.0)
-    if longish < 6 and steps:
-        _absorb(steps[0], mass_codes=FALLBACK_MASS_CODES, ring=2, serial=12)
-    scored.sort(key=lambda item: item[0])
-    return scored
+def _hop_probes(remaining: float) -> list[tuple[float, float]]:
+    """Пары (длина шага, радиус поиска) вдоль луча к цели — от длинных плеч."""
+    top = min(SAFE_JUMP_LY - 0.25, remaining)
+    if top < MIN_PROGRESS_LY:
+        return []
+    probes: list[tuple[float, float]] = []
+    for share, radius in _HOP_PROBES:
+        step = top * share
+        if step < MIN_PROGRESS_LY:
+            continue
+        probes.append((step, radius))
+    return probes
+
+
+def _node_from_catalog(system: syscatalog.CatalogSystem) -> _Node:
+    return _Node(
+        system.name,
+        (float(system.pos[0]), float(system.pos[1]), float(system.pos[2])),
+        system.address,
+        # координаты и само существование системы — из каталога, а не из RNG
+        exact=True,
+        mass_code=_mass_code(system.address),
+        permit=bool(system.needs_permit),
+    )
 
 
 def _pick_longest_safe_hop(
@@ -353,29 +304,22 @@ def _pick_longest_safe_hop(
     *,
     remaining: float,
 ) -> _Node | None:
-    """Среди кандидатов с безопасным бокселем — самый длинный прыжок."""
+    """Лучший кандидат: ближе всех к финишу, при равных — самый длинный прыжок."""
     safe: list[tuple[tuple, _Node]] = []
-    fallback: list[tuple[tuple, _Node]] = []
     for _score, cand in scored:
         hop = math.dist(prev.pos, cand.pos)
         left = math.dist(cand.pos, end.pos)
-        if left >= remaining - 0.5:
+        if left >= remaining - MIN_PROGRESS_LY:
             continue
-        if hop < 5.0 or hop > SAFE_JUMP_LY + 1e-6:
+        if hop < MIN_PROGRESS_LY or hop > SAFE_JUMP_LY + 1e-6:
             continue
-        mc = 9 if cand.mass_code is None else int(cand.mass_code)
-        key = (-hop, 0.0 if cand.exact else 1.0, mc, left, abs(hop - SAFE_JUMP_LY))
+        key = (left, -hop, 0.0 if cand.exact else 1.0, cand.name)
         if _can_jump(prev, cand):
             safe.append((key, cand))
-        else:
-            fallback.append((key, cand))
-    if safe:
-        safe.sort(key=lambda item: item[0])
-        return safe[0][1]
-    if fallback:
-        fallback.sort(key=lambda item: item[0])
-        return fallback[0][1]
-    return None
+    if not safe:
+        return None
+    safe.sort(key=lambda item: item[0])
+    return safe[0][1]
 
 
 def _find_hop(
@@ -383,43 +327,53 @@ def _find_hop(
     end: _Node,
     used: set[str],
     *,
-    use_edsm: bool = False,
+    allow_network: bool = True,
 ) -> _Node:
-    """Следующая точка: максимально длинный безопасный прыжок (цель ≈ 499 ly).
+    """Следующая точка маршрута — существующая система из каталога Spansh.
 
-    Как Spansh: тянем плечо к лимиту носителя. Кандидаты — procgen; отсев по
-    бокселю (`_can_jump`). Точные координаты (кэш/EDSM) снимают запас и позволяют
-    брать прыжки ближе к SAFE_JUMP_LY.
+    Идём по лучу к цели: пробуем идеальную точку на почти максимальном прыжке
+    и ищем реальные системы вокруг неё; если там пусто — берём точку ближе к
+    текущей системе (радиус при этом больше). Все имена — из каталога, поэтому
+    таких «систем», как CU-O a46-15, в маршруте быть не может.
     """
     remaining = math.dist(prev.pos, end.pos)
     if _can_jump(prev, end):
         return end
+    if remaining <= 1e-9:
+        return end
+    unit = tuple((end.pos[i] - prev.pos[i]) / remaining for i in range(3))
 
-    scored = _collect_hop_candidates(prev, end, used, remaining=remaining)
-    if not scored:
-        raise RuntimeError(
-            f"не нашли промежуточную систему от «{prev.name}» к «{end.name}» "
-            f"(осталось {remaining:.0f} ly)"
-        )
-
-    # уточняем лучших: после этого пересобираем рейтинг по фактической длине
-    best = [cand for _score, cand in scored[:CANDIDATE_CHECKS]]
-    _verified(best, use_edsm=use_edsm)
-
-    picked = _pick_longest_safe_hop(prev, end, scored, remaining=remaining)
-    if picked is not None:
-        return picked
-    for _score, cand in scored:
-        if math.dist(cand.pos, end.pos) < remaining - 0.5:
-            return cand
-    return scored[0][1]
+    for step, radius in _hop_probes(remaining):
+        ideal = tuple(prev.pos[i] + unit[i] * step for i in range(3))
+        try:
+            systems = _catalog_shell(ideal, 0.0, radius, allow_network=allow_network)
+        except syscatalog.CatalogUnavailable as exc:
+            raise CatalogUnavailable(t("carrier.need_catalog")) from exc
+        scored: list[tuple[tuple, _Node]] = []
+        for system in systems:
+            if system.needs_permit:
+                continue
+            key = system.name.casefold()
+            if key in used or key == prev.name.casefold() or key == end.name.casefold():
+                continue
+            node = _node_from_catalog(system)
+            if math.dist(node.pos, ideal) > radius + 1e-6:
+                continue
+            scored.append(((math.dist(node.pos, ideal), 0.0), node))
+        picked = _pick_longest_safe_hop(prev, end, scored, remaining=remaining)
+        if picked is not None:
+            return picked
+    raise RuntimeError(
+        t("carrier.no_hop", prev=prev.name, end=end.name, remaining=f"{remaining:.0f}")
+    )
 
 
 def _build_path(
     start: _Node,
     end: _Node,
     *,
-    use_edsm: bool = False,
+    allow_network: bool = True,
+    progress: Callable[[str], None] | None = None,
 ) -> list[_Node]:
     if start.name.casefold() == end.name.casefold():
         return [start]
@@ -427,56 +381,18 @@ def _build_path(
     used = {start.name.casefold()}
     guard = 0
     while not _can_jump(path[-1], end):
-        nxt = _find_hop(path[-1], end, used, use_edsm=use_edsm)
+        if progress is not None:
+            progress("catalog")
+        nxt = _find_hop(path[-1], end, used, allow_network=allow_network)
         if nxt.name.casefold() == end.name.casefold():
             break
         path.append(nxt)
         used.add(nxt.name.casefold())
         guard += 1
-        if guard > 400:
-            raise RuntimeError("маршрут слишком длинный или зациклился")
+        if guard > 500:
+            raise RuntimeError(t("carrier.too_long"))
     path.append(end)
     return path
-
-
-def _refine_positions(
-    nodes: list[_Node], *, use_edsm: bool = False, timeout: float = 12.0
-) -> bool:
-    """Уточняет координаты точек; True — если что-то изменилось."""
-    before = [(node.pos, node.exact) for node in nodes]
-    _verified(nodes, use_edsm=use_edsm, timeout=timeout)
-    return any((node.pos, node.exact) != old for node, old in zip(nodes, before))
-
-
-def _split_leg(prev: _Node, node: _Node, *, use_edsm: bool = False) -> list[_Node]:
-    """Промежуточные точки для плеча длиннее лимита."""
-    return _build_path(prev, node, use_edsm=use_edsm)[1:-1]
-
-
-def _repair_legs(nodes: list[_Node], *, use_edsm: bool = False) -> list[_Node]:
-    """Дробит плечи длиннее лимита после уточнения координат.
-
-    Точные позиции иногда ставят точку дальше 500 ly от соседа. Такое плечо
-    режется заново, остальные не трогаем.
-    """
-    for _ in range(6):
-        out: list[_Node] = [nodes[0]]
-        broken = False
-        for node in nodes[1:]:
-            prev = out[-1]
-            if _can_jump(prev, node):
-                out.append(node)
-                continue
-            broken = True
-            for extra in _split_leg(prev, node, use_edsm=use_edsm):
-                out.append(extra)
-            out.append(node)
-        nodes = out
-        if not broken:
-            break
-        if not _refine_positions(nodes):
-            break
-    return nodes
 
 
 def _destinations_list(destinations: str | list[str]) -> list[str]:
@@ -586,40 +502,50 @@ def plot_carrier_route_local(
     dest_pos: tuple[float, float, float] | None = None,
     dest_id64: int | None = None,
     use_edsm: bool = False,
+    allow_network: bool = True,
     progress: Callable[[str], None] | None = None,
 ):
-    """Локальный FC-маршрут. ``destinations`` — одна цель или список через запятую."""
+    """Локальный FC-маршрут по реальным системам. ``destinations`` — через запятую."""
     from .carrierroute import CarrierRouteResult
 
     start_name = _normalize(source)
     dests = _destinations_list(destinations)
     if not start_name:
-        raise RuntimeError("не указана система старта")
+        raise RuntimeError(t("carrier.need_source"))
     if not dests:
-        raise RuntimeError("не указана система назначения")
+        raise RuntimeError(t("carrier.need_dest"))
     fuel = float(fuel_loaded)
     if fuel > MAX_FUEL_TANK + 1e-6:
-        raise RuntimeError(f"бак трития максимум {MAX_FUEL_TANK:g} т (сейчас {fuel:g})")
+        raise RuntimeError(t("carrier.fuel_cap", max=f"{MAX_FUEL_TANK:g}"))
 
     if progress:
         progress("resolve")
-    start = resolve_system(start_name, hint_pos=source_pos, hint_id64=source_id64, use_edsm=use_edsm)
-    goals = [resolve_system(dests[0], hint_pos=dest_pos, hint_id64=dest_id64, use_edsm=use_edsm)]
+    start = resolve_system(
+        start_name,
+        hint_pos=source_pos,
+        hint_id64=source_id64,
+        use_edsm=use_edsm,
+        allow_network=allow_network,
+    )
+    goals = [
+        resolve_system(
+            dests[0],
+            hint_pos=dest_pos,
+            hint_id64=dest_id64,
+            use_edsm=use_edsm,
+            allow_network=allow_network,
+        )
+    ]
     for extra in dests[1:]:
-        goals.append(resolve_system(extra, use_edsm=use_edsm))
+        goals.append(resolve_system(extra, use_edsm=use_edsm, allow_network=allow_network))
 
-    if progress:
-        progress("local")
     nodes = [start]
     for goal in goals:
-        chunk = _build_path(nodes[-1], goal, use_edsm=use_edsm)
+        chunk = _build_path(nodes[-1], goal, allow_network=allow_network, progress=progress)
         nodes.extend(chunk[1:])
-    if use_edsm:
-        # первый проход режется осторожно (координаты по id64), затем уточняем
-        # позиции из EDSM и дробим только те плечи, что вылезли за 500 ly
-        _refine_positions(nodes, use_edsm=True)
-        nodes = _repair_legs(nodes, use_edsm=True)
 
+    if progress:
+        progress("ok")
     jumps = _apply_fuel(
         nodes,
         cargo_used=capacity_used,
@@ -627,5 +553,11 @@ def plot_carrier_route_local(
         tritium_stored=tritium_stored,
         calculate_starting_fuel=calculate_starting_fuel,
     )
-    return CarrierRouteResult(jumps=jumps, raw={"engine": "local", "max_jump": MAX_JUMP_LY})
-
+    return CarrierRouteResult(
+        jumps=jumps,
+        raw={
+            "engine": "local",
+            "max_jump": MAX_JUMP_LY,
+            "catalog": "spansh",
+        },
+    )

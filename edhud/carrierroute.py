@@ -443,15 +443,18 @@ def plot_carrier_route(
     dest_pos: tuple[float, float, float] | None = None,
     dest_id64: int | None = None,
     use_edsm: bool = False,
+    allow_network: bool = True,
     timeout: float = 300.0,
     poll: float = 1.5,
     progress: Callable[[str], None] | None = None,
 ) -> CarrierRouteResult:
     """Маршрут носителя: свой расчёт по умолчанию; Spansh — только явно.
 
-    Свои формулы и свои координаты (журнал + кэш) — база. ``use_edsm=True``
-    (галочка в UI) разрешает уточнять координаты по EDSM. Spansh вызывается
-    только при ``engine="spansh"``.
+    Свои формулы и свои координаты (журнал + кэш) — база. Промежуточные точки
+    берутся из каталога реально открытых систем (`syscatalog`), поэтому в
+    маршруте нет имён, которых нет в игре. ``allow_network=False`` разрешает
+    только локальный кэш таких систем. ``use_edsm=True`` (галочка в UI) —
+    уточнять координаты по EDSM. Spansh-роутер — только при ``engine="spansh"``.
     """
     mode = (engine or "local").strip().lower()
     if mode != "spansh":
@@ -469,6 +472,7 @@ def plot_carrier_route(
             dest_pos=dest_pos,
             dest_id64=dest_id64,
             use_edsm=use_edsm,
+            allow_network=allow_network,
             progress=progress,
         )
     return plot_carrier_route_spansh(

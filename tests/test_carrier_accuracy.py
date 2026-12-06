@@ -16,6 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from edhud import carrierplot, syspos  # noqa: E402
 
+from fakecatalog import offline_catalog  # noqa: E402
+
 
 class SysposCacheTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -120,37 +122,43 @@ class CarrierJumpSafetyTests(unittest.TestCase):
 
     def test_route_hops_are_not_all_identical(self) -> None:
         """Регресс: раньше все плечи были ~473.6 из‑за фиксированного запаса mc=1."""
-        result = carrierplot.plot_carrier_route_local(
-            "Moihia JH-B b33-3",
-            "Colonia",
-            capacity_used=0,
-            fuel_loaded=1000,
-            tritium_stored=0,
-            calculate_starting_fuel=False,
-            source_pos=(6569.0, -144.09375, 20122.5),
-            use_edsm=False,
-        )
+        with offline_catalog():
+            result = carrierplot.plot_carrier_route_local(
+                "Moihia JH-B b33-3",
+                "Colonia",
+                capacity_used=0,
+                fuel_loaded=1000,
+                tritium_stored=0,
+                calculate_starting_fuel=False,
+                source_pos=(6569.0, -144.09375, 20122.5),
+                use_edsm=False,
+            )
         legs = [round(jump.distance, 1) for jump in result.jumps[1:] if jump.distance > 50]
         self.assertGreaterEqual(len(legs), 5)
         self.assertGreater(len(set(legs)), 3, f"слишком одинаковые плечи: {legs[:12]}")
-        # тянем к лимиту носителя: есть плечи ≈499 и медиана не около старых 467
-        self.assertTrue(any(leg >= 490 for leg in legs), legs[:12])
+        # тянем к лимиту носителя: плечи близки к 499, а не к старым 467
+        self.assertTrue(any(leg >= 480 for leg in legs), legs[:12])
         long_legs = [leg for leg in legs if leg > 200]
         median = sorted(long_legs)[len(long_legs) // 2]
-        self.assertGreaterEqual(median, 470.0, f"слишком короткие плечи: {legs[:15]}")
+        self.assertGreaterEqual(median, 460.0, f"слишком короткие плечи: {legs[:15]}")
 
-    def test_pick_longest_safe_hop_prefers_near_limit(self) -> None:
-        """Среди безопасных кандидатов выбирается самый длинный прыжок."""
+    def test_pick_hop_prefers_progress_then_length(self) -> None:
+        """Сначала — ближе к цели; при равном прогрессе — длиннее прыжок."""
         prev = carrierplot._Node("Start", (0.0, 0.0, 0.0), exact=True)
         end = carrierplot._Node("End", (2000.0, 0.0, 0.0), exact=True)
         short = carrierplot._Node("Short", (467.0, 0.0, 0.0), exact=True)
         long = carrierplot._Node("Long", (498.0, 0.0, 0.0), exact=True)
-        scored = [
-            ((-467.0, 1533.0, 0.0, 0.0), short),
-            ((-498.0, 1502.0, 0.0, 0.0), long),
-        ]
-        picked = carrierplot._pick_longest_safe_hop(prev, end, scored, remaining=2000.0)
+        picked = carrierplot._pick_longest_safe_hop(
+            prev, end, [((0.0, 0.0), short), ((0.0, 0.0), long)], remaining=2000.0
+        )
         self.assertIs(picked, long)
+
+        # меньше осталось до цели — лучше, даже если прыжок короче
+        nearer = carrierplot._Node("Nearer", (495.0, 0.0, 0.0), exact=True)
+        picked = carrierplot._pick_longest_safe_hop(
+            prev, end, [((0.0, 0.0), short), ((0.0, 0.0), nearer)], remaining=2000.0
+        )
+        self.assertIs(picked, nearer)
 
     def test_never_plans_exactly_500(self) -> None:
         """«Ровно 500.0» в игре отказывает — планируем чуть короче."""
@@ -158,15 +166,16 @@ class CarrierJumpSafetyTests(unittest.TestCase):
 
     def test_route_from_report_is_safe_without_network(self) -> None:
         """Отчёт: 507.04 ly в игре против «499.7» в расчёте — прыжок не должен ставиться."""
-        result = carrierplot.plot_carrier_route_local(
-            "Dryaa Prao CK-Z c16-6",
-            "Mynoaw HH-S d5-290",
-            capacity_used=16731,
-            fuel_loaded=777,
-            tritium_stored=0,
-            calculate_starting_fuel=False,
-            use_edsm=False,
-        )
+        with offline_catalog():
+            result = carrierplot.plot_carrier_route_local(
+                "Dryaa Prao CK-Z c16-6",
+                "Mynoaw HH-S d5-290",
+                capacity_used=16731,
+                fuel_loaded=777,
+                tritium_stored=0,
+                calculate_starting_fuel=False,
+                use_edsm=False,
+            )
         self.assertGreaterEqual(len(result.jumps), 2)
         for jump in result.jumps[1:]:
             # ни одно плечо не планируется «впритык» к лимиту игры
@@ -175,7 +184,8 @@ class CarrierJumpSafetyTests(unittest.TestCase):
                 jump.distance, carrierplot.SAFE_JUMP_LY + 1e-6, f"{jump.name}: {jump.distance:.1f}"
             )
 
-    def test_local_engine_never_calls_spansh(self) -> None:
+    def test_local_engine_never_calls_spansh_router(self) -> None:
+        """Локальный движок зовёт каталог систем, но не маршрутизатор Spansh."""
         from unittest import mock
 
         from edhud import carrierroute
@@ -184,9 +194,9 @@ class CarrierJumpSafetyTests(unittest.TestCase):
 
         def boom(*args, **kwargs):
             calls.append(args)
-            raise AssertionError("Spansh не должен вызываться для локального расчёта")
+            raise AssertionError("Spansh-роутер не должен вызываться для локального расчёта")
 
-        with mock.patch.object(carrierroute, "plot_carrier_route_spansh", boom):
+        with mock.patch.object(carrierroute, "plot_carrier_route_spansh", boom), offline_catalog():
             result = carrierroute.plot_carrier_route(
                 "Sol",
                 "Colonia",
@@ -198,23 +208,31 @@ class CarrierJumpSafetyTests(unittest.TestCase):
         self.assertGreaterEqual(len(result.jumps), 2)
 
     def test_no_network_by_default(self) -> None:
-        """По умолчанию ни EDSM, ни Spansh: только свои формулы и локальный кэш."""
+        """По умолчанию ни EDSM, ни Spansh-роутер, ни сеть для каталога."""
         from unittest import mock
 
-        from edhud import carrierroute, syspos
+        from edhud import carrierroute, syscatalog, syspos
+
+        def no_network(*args, **kwargs):
+            raise AssertionError("сеть не должна использоваться без разрешения")
 
         with mock.patch.object(
             syspos, "_edsm", side_effect=AssertionError("EDSM не должен зваться")
         ), mock.patch.object(
             carrierroute,
             "plot_carrier_route_spansh",
-            side_effect=AssertionError("Spansh не должен зваться"),
-        ):
+            side_effect=AssertionError("Spansh-роутер не должен зваться"),
+        ), mock.patch.object(
+            syscatalog, "_fetch_near", side_effect=no_network
+        ), mock.patch.object(
+            syscatalog, "_post", side_effect=no_network
+        ), offline_catalog():
             result = carrierroute.plot_carrier_route(
                 "Dryaa Prao CK-Z c16-6",
                 "Mynoaw HH-S d5-290",
                 engine="local",
                 calculate_starting_fuel=False,
+                allow_network=False,
             )
         self.assertGreaterEqual(len(result.jumps), 2)
         for jump in result.jumps[1:]:
@@ -234,7 +252,7 @@ class CarrierJumpSafetyTests(unittest.TestCase):
 
         with mock.patch.object(syspos, "_edsm", side_effect=fake_edsm), mock.patch.object(
             syspos, "_load", return_value={}
-        ), mock.patch.object(syspos, "_save", return_value=None):
+        ), mock.patch.object(syspos, "_save", return_value=None), offline_catalog():
             carrierroute.plot_carrier_route(
                 "Dryaa Prao CK-Z c16-6",
                 "Mynoaw HH-S d5-290",

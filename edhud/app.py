@@ -1427,6 +1427,13 @@ class App:
     def shutdown(self) -> None:
         self._stop.set()
         extensions.stop_all(self.extensions)
+        # дописать найденные системы каталога: следующий запуск пойдёт без сети
+        try:
+            from . import syscatalog
+
+            syscatalog.save()
+        except Exception:
+            pass
         if self.watcher is not None:
             self.watcher.stop()
         if self.demo_player is not None:

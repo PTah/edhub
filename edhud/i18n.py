@@ -552,8 +552,11 @@ _STRINGS: dict[str, dict[str, str]] = {
             "(вместе с базовой массой FC 25 000 т и баком).\n"
             "«Бак трития» — топливо в баке (сам обновляется после прыжка и доната); "
             "«Тритий в трюме» — запас для дозаправок по пути.\n"
+            "Все точки маршрута — реальные открытые системы (каталог Spansh), "
+            "поэтому в таблице только существующие имена.\n"
             "«Координаты из EDSM» и «Через Spansh» — только по галочке. "
-            "«≈» у дистанции — приблизительные координаты. Двойной клик копирует систему."
+            "«≈» у дистанции — координаты старта/финиша посчитаны по id64. "
+            "Двойной клик копирует систему."
         ),
         "carrier.need_source": "укажите систему старта носителя",
         "carrier.need_dest": "укажите систему назначения",
@@ -567,7 +570,18 @@ _STRINGS: dict[str, dict[str, str]] = {
         "carrier.state_resolve": "ищу системы…",
         "carrier.state_queued": "в очереди…",
         "carrier.state_local": "строю маршрут…",
+        "carrier.state_catalog": "подбираю реальные системы…",
         "carrier.state_ok": "готово",
+        "carrier.unknown_system": "системы «{name}» нет ни в кэше, ни в каталоге Spansh",
+        "carrier.need_catalog": (
+            "для прыжков носителя нужен каталог реальных систем Spansh, "
+            "а сети нет и локальный кэш пуст"
+        ),
+        "carrier.no_hop": (
+            "нет реальной системы для прыжка от «{prev}» к «{end}» "
+            "(осталось {remaining} ly)"
+        ),
+        "carrier.too_long": "маршрут слишком длинный или зациклился",
         "carrier.done": "{hops} точек · {jumps} прыжков · тритий ≈{fuel} т · дозаправок: {restock}",
         "carrier.restored": "сохранённый маршрут · {hops} точек · {jumps} прыжков · тритий ≈{fuel} т · дозаправок: {restock}",
         "carrier.completed": "маршрут носителя завершён — таблица очищена",
@@ -1166,8 +1180,11 @@ _STRINGS: dict[str, dict[str, str]] = {
             "(with the FC base mass of 25,000 t and the tank).\n"
             "“Tritium tank” is fuel in the carrier tank (updates after jumps/deposits); "
             "“Tritium in cargo” is reserve for restocks along the way.\n"
+            "Every stop is a real, discovered system (Spansh catalogue), so the table "
+            "never lists names that do not exist.\n"
             "“Coordinates from EDSM” and “Via Spansh” only when ticked. "
-            "“≈” on a distance means approximate coords. Double-click copies the system."
+            "“≈” on a distance means source/destination coords were computed from id64. "
+            "Double-click copies the system."
         ),
         "carrier.need_source": "enter the carrier source system",
         "carrier.need_dest": "enter the destination system",
@@ -1181,7 +1198,15 @@ _STRINGS: dict[str, dict[str, str]] = {
         "carrier.state_resolve": "looking up systems…",
         "carrier.state_queued": "queued…",
         "carrier.state_local": "building route…",
+        "carrier.state_catalog": "picking real systems…",
         "carrier.state_ok": "done",
+        "carrier.unknown_system": "system “{name}” is neither in the cache nor in the Spansh catalogue",
+        "carrier.need_catalog": (
+            "carrier jumps need the Spansh catalogue of real systems, "
+            "but the network is off and the local cache is empty"
+        ),
+        "carrier.no_hop": "no real system for a jump from “{prev}” to “{end}” ({remaining} ly left)",
+        "carrier.too_long": "route is too long or loops",
         "carrier.done": "{hops} stops · {jumps} jumps · tritium ≈{fuel} t · restocks: {restock}",
         "carrier.restored": "saved route · {hops} stops · {jumps} jumps · tritium ≈{fuel} t · restocks: {restock}",
         "carrier.completed": "carrier route finished — table cleared",

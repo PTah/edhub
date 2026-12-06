@@ -12,6 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from edhud import carrierplot, carrierroute  # noqa: E402
 from edhud.model import GameState  # noqa: E402
 
+from fakecatalog import offline_catalog  # noqa: E402
+
 
 SAMPLE_RESULT = {
     "jumps": [
@@ -174,12 +176,13 @@ class CarrierRoutePersistTests(unittest.TestCase):
 
 class CarrierLocalPlotTests(unittest.TestCase):
     def test_kyloalz_local_route(self) -> None:
-        result = carrierroute.plot_carrier_route(
-            "Kyloalz ML-B c2-64",
-            "Kyloalz BH-U b49-7",
-            engine="local",
-            calculate_starting_fuel=True,
-        )
+        with offline_catalog():
+            result = carrierroute.plot_carrier_route(
+                "Kyloalz ML-B c2-64",
+                "Kyloalz BH-U b49-7",
+                engine="local",
+                calculate_starting_fuel=True,
+            )
         self.assertGreaterEqual(len(result.jumps), 2)
         self.assertEqual(result.jumps[0].name, "Kyloalz ML-B c2-64")
         self.assertEqual(result.jumps[-1].name, "Kyloalz BH-U b49-7")

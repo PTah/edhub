@@ -661,6 +661,7 @@ class CarrierRouteTab:
             "resolve": t("carrier.state_resolve"),
             "queued": t("carrier.state_queued"),
             "local": t("carrier.state_local"),
+            "catalog": t("carrier.state_catalog"),
             "ok": t("carrier.state_ok"),
         }
         text = known.get(state, t("carrier.progress", state=state))
@@ -701,7 +702,8 @@ class CarrierRouteTab:
         use_spansh = bool(self.spansh_var.get())
         use_edsm = bool(self.edsm_coords_var.get())
         online = self.network_allowed() if self.network_allowed is not None else True
-        # свой расчёт работает и офлайн; сеть нужна только галочкам Spansh/EDSM
+        # свой расчёт работает и офлайн по локальному кэшу систем; сеть нужна
+        # для каталога реальных систем Spansh и для галочек EDSM/Spansh
         if (use_spansh or use_edsm) and not online:
             self.status.configure(text=t("carrier.offline"), fg=self.colors["warn"])
             if use_spansh:
@@ -753,6 +755,7 @@ class CarrierRouteTab:
                     dest_pos=hints.get("dest_pos"),
                     dest_id64=hints.get("dest_id64"),
                     use_edsm=use_edsm and online,
+                    allow_network=online,
                     progress=lambda state: self.frame.after(
                         0, lambda s=state: self._set_progress(s)
                     ),
