@@ -393,6 +393,11 @@ class Config:
     # служебное: конфиг прочитан с диска (значит, приложение вправе его сохранять).
     # Не сериализуется в файл — см. to_dict().
     from_disk: bool = field(default=False, compare=False)
+    # разовые значения из командной строки (--offline и т.п.): НЕ пишутся в файл,
+    # иначе один запуск с флагом навсегда меняет настройки пользователя.
+    ephemeral: dict = field(default_factory=dict, compare=False)
+    # значения, прочитанные с диска: сюда откатываются CLI-переопределения
+    _disk_values: dict = field(default_factory=dict, compare=False)
 
     # ---------------------------------------------------------------- пути
     def resolved_journal_dir(self) -> Path | None:
@@ -404,8 +409,18 @@ class Config:
     # ---------------------------------------------------------------- IO
     def to_dict(self) -> dict:
         data = asdict(self)
-        # служебный флаг не пишем в файл: он нужен только на время работы
-        data.pop("from_disk", None)
+        # служебные поля не пишем в файл
+        for service in ("from_disk", "ephemeral", "_disk_values"):
+            data.pop(service, None)
+        overrides = self.ephemeral or {}
+        # значения из командной строки возвращаем к тому, что лежит на диске:
+        # `--offline` не должен выключать сеть в настройках навсегда
+        if isinstance(overrides, dict):
+            for key in overrides:
+                if key in self._disk_values:
+                    data[key] = self._disk_values[key]
+                else:
+                    data.pop(key, None)
         return data
 
     def merged(self, data: dict) -> "Config":
@@ -458,6 +473,8 @@ class Config:
             cfg.merged(data)
             # признак «настройки пришли с диска»: такой конфиг можно сохранять
             cfg.from_disk = True
+            # запоминаем, что лежит на диске: сюда откатываются CLI-флаги
+            cfg._disk_values = {key: value for key, value in data.items()}
         return cfg
 
     # ---------------------------------------------------------------- цвета

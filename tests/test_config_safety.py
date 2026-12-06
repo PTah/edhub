@@ -172,5 +172,68 @@ class ConfigOwnershipTests(unittest.TestCase):
         self.assertTrue(self.path.is_file())
 
 
+class CommandLineOverrideTests(unittest.TestCase):
+    """CLI-флаги не должны сохраняться в config.json.
+
+    Регресс: `--offline` записывался в cfg, и при выходе выключал сеть в файле —
+    один запуск с флагом навсегда менял настройки пользователя.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self._tmp.name) / "config.json"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_offline_flag_is_not_persisted(self) -> None:
+        cfg = Config()
+        cfg.allow_network = True
+        cfg.eddn_enabled = True
+        cfg.language = "en"
+        cfg.save(self.path)
+
+        # как run.py: применили флаги и пометили их разовыми
+        run_cfg = Config.load(self.path)
+        run_cfg.allow_network = False
+        run_cfg.eddn_enabled = False
+        run_cfg.ephemeral = {"allow_network": False, "eddn_enabled": False}
+        run_cfg.save(self.path)
+
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertTrue(data["allow_network"], "--offline не должен сохраняться в файл")
+        self.assertTrue(data["eddn_enabled"])
+        self.assertEqual(data["language"], "en")
+
+    def test_service_fields_never_reach_the_file(self) -> None:
+        cfg = Config()
+        cfg.save(self.path)
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        for name in ("from_disk", "ephemeral", "_disk_values"):
+            self.assertNotIn(name, data, f"служебное поле {name} попало в config.json")
+
+    def test_user_changes_still_save(self) -> None:
+        """Настоящие правки (не CLI) сохраняются как раньше."""
+        cfg = Config()
+        cfg.save(self.path)
+        cfg = Config.load(self.path)
+        cfg.language = "en"
+        cfg.inara_commander = "PapaTramp"
+        cfg.save(self.path)
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(data["language"], "en")
+        self.assertEqual(data["inara_commander"], "PapaTramp")
+
+    def test_override_of_missing_key_does_not_create_it(self) -> None:
+        cfg = Config()
+        cfg.save(self.path)
+        run_cfg = Config.load(self.path)
+        run_cfg.ephemeral = {"journal_dir": "/tmp/x"}
+        run_cfg.journal_dir = "/tmp/x"
+        run_cfg.save(self.path)
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertIsNone(data.get("journal_dir"), "разовый --journal-dir не должен записаться")
+
+
 if __name__ == "__main__":
     unittest.main()

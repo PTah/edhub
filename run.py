@@ -54,21 +54,38 @@ def cmd_run(args) -> int:
     from edhud.i18n import apply_config_language
 
     apply_config_language(cfg.language)
+    # Флаги командной строки — разовые настройки ЭТОГО запуска, а не изменение
+    # конфига. Раньше они писались в cfg и при выходе сохранялись в config.json:
+    # запуск с `--offline` (в том числе из проверочных скриптов) навсегда
+    # выключал сеть пользователю.
+    overrides: dict[str, object] = {}
     if args.journal_dir:
         cfg.journal_dir = args.journal_dir
+        overrides["journal_dir"] = cfg.journal_dir
     if args.no_click_through:
         cfg.click_through = False
+        overrides["click_through"] = False
     if args.width:
         cfg.width = args.width
+        overrides["width"] = args.width
     if args.offline:
         cfg.allow_network = False
         cfg.remote_enabled = False
         cfg.nebulae_enabled = False
         cfg.eddn_enabled = False
+        overrides.update(
+            allow_network=False,
+            remote_enabled=False,
+            nebulae_enabled=False,
+            eddn_enabled=False,
+        )
     if args.no_remote:
         cfg.remote_enabled = False
+        overrides["remote_enabled"] = False
     if args.no_eddn:
         cfg.eddn_enabled = False
+        overrides["eddn_enabled"] = False
+    cfg.ephemeral = dict(overrides)
 
     journal_dir = None
     demo_speed = None
