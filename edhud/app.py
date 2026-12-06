@@ -1548,6 +1548,14 @@ class App:
                 pass
         if self.state.system.address and self.state.system.bodies:
             self.store.save(self.state.system)
+        # последний отрезок трека ТРП: он сохраняется не чаще раза в
+        # SAVE_INTERVAL, и без этой записи терялись последние секунды езды
+        try:
+            self.track_recorder.stop()
+            if self.site_store.dirty:
+                self.site_store.save()
+        except Exception:
+            pass
         # последний снимок статистики сессии
         self.stats.note(self.watcher.current_file if self.watcher else None, self.state, save_interval=0)
         # Настройки сохраняем ТОЛЬКО если приложение владеет конфигом.

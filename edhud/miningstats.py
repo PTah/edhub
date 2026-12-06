@@ -43,11 +43,6 @@ MINING_SESSION_BREAKS: frozenset[str] = frozenset(
         "Disembark",
     }
 )
-# События, означающие «ТРП на поверхности» / «ТРП больше не на поверхности».
-SRV_LAUNCH = frozenset({"LaunchSRV"})
-SRV_DISEMBARK: frozenset[str] = frozenset(
-    {"DockSRV", "Embark", "Disembark", "Shutdown", "Died", "Resurrect", "FSDJump", "SupercruiseEntry", "Liftoff", "LoadGame"}
-)
 
 
 @dataclass
@@ -127,7 +122,6 @@ class MiningMetrics:
         self.last_event_ts: float = 0.0
         # статистика «минерал × элемент»: сеанс копки и добытое в нём
         self.session_seq: int = 0
-        self.aboard_srv: bool = False
         # сеанс → [(время, минерал)] и собранное сырьё того же сеанса
         self._mined_by_session: dict[int, list[tuple[float, str]]] = {}
         self._elements: dict[str, dict[str, int]] = {}
@@ -169,12 +163,7 @@ class MiningMetrics:
         к которой относится `MiningRefined`, уже не та: вход в игру, взлёт,
         посадка ТРП в корабль, выход, прыжок, смерть.
         """
-        name = str(event_name or "")
-        if name == "LaunchSRV":
-            self.aboard_srv = True
-        elif name in SRV_DISEMBARK:
-            self.aboard_srv = False
-        if name in MINING_SESSION_BREAKS:
+        if str(event_name or "") in MINING_SESSION_BREAKS:
             self.session_seq += 1
 
     def _on_prospected(self, event: dict, now: float) -> bool:

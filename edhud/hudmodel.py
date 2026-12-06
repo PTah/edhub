@@ -437,20 +437,15 @@ def _site_row(state: GameState, site_store, track_count: int = 0) -> Row | None:
         return None
     if not status.has_lat_long:
         return None
-    body_id = getattr(status, "body_id", None) or getattr(state, "current_body_id", None)
-    body_name = getattr(status, "body_name", None) or getattr(state, "current_body_name", None) or ""
-    site = site_store.ensure_from_status(state)
-    if site is None:
-        # известные участки этого тела — показываем, даже если цели нет
-        known = [item for item in site_store.by_body(body_id, body_name) if item.center]
-        site = known[0] if len(known) == 1 else None
+    site = site_store.resolve_from_status(state)
     if site is None:
         return None
     row = Row()
     row.segments.append(Segment(t("hud.site"), "muted"))
     row.segments.append(Segment(site.title, "ok"))
     if site.center:
-        percent = sites.coverage_percent(site)
+        # через кэш: кадр HUD идёт 5 раз в секунду, а трек меняется за 5 м
+        percent = sites.COVERAGE.percent(site)
         if percent is not None:
             row.segments.append(Segment(t("hud.site_cover", pct=f"{percent:.1f}"), "text"))
     else:

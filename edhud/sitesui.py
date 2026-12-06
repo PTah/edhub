@@ -84,7 +84,7 @@ class SiteMapCanvas(tk.Canvas):
             outline=self.colors.get("dim", "#7a5220"),
             width=1,
         )
-        grid_result = sites.coverage_grid(site)
+        grid_result = sites.COVERAGE.get(site)
         if grid_result is not None:
             grid, _fraction = grid_result
             nodes = len(grid)
@@ -243,7 +243,7 @@ class SitesWindow(tk.Toplevel):
         self._keys = [site.key for site in rows]
         self.listbox.delete(0, "end")
         for site in rows:
-            percent = sites.coverage_percent(site)
+            percent = sites.COVERAGE.percent(site)
             cover = f"{percent:.0f}%" if percent is not None else "—"
             self.listbox.insert(
                 "end", f"{site.system} · {site.body} · {site.title} · {cover}"
@@ -274,7 +274,7 @@ class SitesWindow(tk.Toplevel):
         if site is None:
             self.details.configure(text=t("site.none"))
             return
-        percent = sites.coverage_percent(site)
+        percent = sites.COVERAGE.percent(site)
         area = site.area_m2 / 1e6
         lines = [
             t("site.line_body", system=site.system, body=site.body, area=site.title),

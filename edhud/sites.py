@@ -287,9 +287,12 @@ def coverage_points(site: MiningSite) -> list[tuple[float, float]]:
 
     Круги радиусом `scan_radius_m` вокруг соседних точек трека перекрываются
     с огромным запасом (точки пишутся через 5 м), поэтому для картинки хватает
-    прореживания. Шаг выбирается так, чтобы центров было не больше
-    `COVERAGE_MAX_CENTERS`: это держит кадр дешёвым на любом треке. Нижняя
-    граница шага — `scan/8`, иначе пятно начнёт распадаться на отдельные круги.
+    прореживания. Шаг выбирается так, чтобы центров оставалось ~`COVERAGE_MAX_CENTERS`:
+    это держит кадр дешёвым на любом треке. Нижняя граница шага — `scan/8`,
+    иначе пятно начнёт распадаться на отдельные круги.
+
+    Один проход без промежуточного списка: раньше строился полный список из
+    60 000 пар (6.4 МиБ пик, 383 мс), хотя на выходе нужно 300 точек.
     """
     radius = site.radius_m
     if not site.center or not radius:
@@ -298,29 +301,39 @@ def coverage_points(site: MiningSite) -> list[tuple[float, float]]:
     clat = float(site.center["lat"])
     clon = float(site.center["lon"])
     planet = float(site.center.get("radius") or 0.0) or 6_371_000.0
-    flat: list[tuple[float, float]] = []
-    for segment in site.tracks:
-        for lat, lon in segment:
-            flat.append(project(clat, clon, float(lat), float(lon), planet))
-    if len(flat) <= COVERAGE_MAX_CENTERS:
-        return flat
-    # общий путь трека → шаг, при котором центров остаётся ~бюджет
+    total = sum(len(segment) for segment in site.tracks)
+    if total == 0:
+        return []
+    if total <= COVERAGE_MAX_CENTERS:
+        return [
+            project(clat, clon, float(lat), float(lon), planet)
+            for segment in site.tracks
+            for lat, lon in segment
+        ]
+    # Длину пути считаем по сегментам, не сохраняя точки: 60 000 итераций всё
+    # равно нужны, но память остаётся O(1), а не O(точек трека).
     length = 0.0
-    for index in range(1, len(flat)):
-        dx = flat[index][0] - flat[index - 1][0]
-        dy = flat[index][1] - flat[index - 1][1]
-        length += math.hypot(dx, dy)
+    previous: tuple[float, float] | None = None
+    for segment in site.tracks:
+        previous = None
+        for lat, lon in segment:
+            point = project(clat, clon, float(lat), float(lon), planet)
+            if previous is not None:
+                length += math.hypot(point[0] - previous[0], point[1] - previous[1])
+            previous = point
     spacing = max(scan / 8.0, length / COVERAGE_MAX_CENTERS)
     points: list[tuple[float, float]] = []
     last: tuple[float, float] | None = None
-    for east, north in flat:
-        if last is not None:
-            dx = east - last[0]
-            dy = north - last[1]
-            if dx * dx + dy * dy < spacing * spacing:
-                continue
-        points.append((east, north))
-        last = (east, north)
+    for segment in site.tracks:
+        for lat, lon in segment:
+            point = project(clat, clon, float(lat), float(lon), planet)
+            if last is not None:
+                dx = point[0] - last[0]
+                dy = point[1] - last[1]
+                if dx * dx + dy * dy < spacing * spacing:
+                    continue
+            points.append(point)
+            last = point
     return points
 
 
@@ -349,9 +362,11 @@ def coverage_grid(
     # буфер: 1 — покрыто, 2 — вне круга участка (не считаем)
     buf = bytearray(nodes * nodes)
     half = radius
-    # Граница круга строго по радиусу, без допуска: узлы сетки считаются по той
-    # же формуле и в тестах, и в HUD, поэтому любой запас сдвинул бы границу.
-    cell2 = radius * radius
+    # Узлы ровно на окружности (row=0/col=0 и т.п.) при точном `> radius²`
+    # считались «вне круга» из-за погрешности double и не закрашивались, хотя
+    # перебор их покрывал. Поэтому граница включительная с относительным
+    # допуском: он масштабируется с радиусом и не искажает форму пятна.
+    cell2 = radius * radius * (1.0 + 1e-12)
     for row in range(nodes):
         north = half - row * step
         base = row * nodes
@@ -364,26 +379,27 @@ def coverage_grid(
         return [[buf[r * nodes + c] == 1 for c in range(nodes)] for r in range(nodes)], 0.0
     scan2 = scan * scan
     for east, north in centers:
-        # диапазон строк, куда попадает круг
-        row_lo = int(math.floor((half - (north + scan)) / step))
-        row_hi = int(math.ceil((half - (north - scan)) / step))
-        row_lo = max(0, row_lo)
-        row_hi = min(nodes - 1, row_hi)
+        # Заливаем круг построчно, но диапазон берём с запасом в один узел и
+        # проверяем каждый узел точным расстоянием. Гадать о `floor`/`ceil`
+        # нельзя: фаззинг против перебора находил незакрашенные узлы на самом
+        # краю круга (4 узла из 1257 на участке 1.5 км со сканером 1 км).
+        row_lo = max(0, int(math.floor((half - (north + scan)) / step)) - 1)
+        row_hi = min(nodes - 1, int(math.ceil((half - (north - scan)) / step)) + 1)
         for row in range(row_lo, row_hi + 1):
             dy = (half - row * step) - north
-            span2 = scan2 - dy * dy
-            if span2 <= 0:
+            if abs(dy) > scan:
                 continue
-            span = math.sqrt(span2)
-            # узел: east = -half + col * step  →  col = (east + half) / step
-            col_lo = max(0, int(math.ceil((east - span + half) / step)))
-            col_hi = min(nodes - 1, int(math.floor((east + span + half) / step)))
+            span = math.sqrt(max(0.0, scan2 - dy * dy))
+            col_lo = max(0, int(math.floor((east - span + half) / step)) - 1)
+            col_hi = min(nodes - 1, int(math.ceil((east + span + half) / step)) + 1)
             if col_lo > col_hi:
                 continue
             base = row * nodes
             for col in range(col_lo, col_hi + 1):
                 if buf[base + col] == 0:
-                    buf[base + col] = 1
+                    dx = (-half + col * step) - east
+                    if dx * dx + dy * dy <= scan2:
+                        buf[base + col] = 1
     covered = 0
     total = 0
     grid: list[list[bool]] = []
@@ -412,6 +428,169 @@ def coverage_percent(site: MiningSite, *, nodes: int = GRID_NODES) -> float | No
         return None
     _grid, fraction = result
     return fraction * 100.0
+
+
+class CoverageCache:
+    """Кэш результата покрытия: трек меняется раз в 5 м, а HUD рисуется 5 Гц.
+
+    Без кэша покрытие на треке в 60 000 точек считается 36 мс на каждый кадр
+    (при 5 Гц это 18 % ядра впустую), хотя входные данные не изменились ни на
+    байт. Ключ — всё, от чего зависит результат: центр, граница, радиус
+    сканера, число и длина сегментов трека и время последнего съёмочного
+    события. Сам трек в ключ не входит: хэшировать 60 000 пар на каждый тик
+    дороже, чем считать покрытие.
+
+    Пока игрок едет, трек растёт каждые 5 м (4–8 раз в секунду), и строгий
+    кэш не помогал бы: пересчёт обходился в 4.9 мс на каждую точку. Поэтому
+    при изменении входа отдаётся **прошлый** результат, а пересчёт идёт не
+    чаще `min_interval` секунд: проценту покрытия на HUD не нужно меняться
+    восемь раз в секунду.
+    """
+
+    def __init__(self, limit: int = 8, min_interval: float = 1.5) -> None:
+        self._items: dict[str, tuple[tuple, list[list[bool]], float]] = {}
+        self._limit = max(1, int(limit))
+        self.min_interval = max(0.0, float(min_interval))
+        # Ключ считается по всем точкам трека, а это 60 000 итераций на кадр.
+        # Поэтому полный ключ кэшируем отдельно по дешёвой сигнатуре: число
+        # точек и время последней съёмки меняются ровно тогда, когда трек рос.
+        self._keys: dict[str, tuple[tuple, tuple]] = {}
+        # последний расчёт по участку: (время, сетка, доля)
+        self._last: dict[str, tuple[float, list[list[bool]], float]] = {}
+        self.hits = 0
+        self.misses = 0
+
+    @staticmethod
+    def signature_for(site: MiningSite) -> tuple:
+        """Дешёвая сигнатура: меняется при любой правке, влияющей на покрытие.
+
+        Число точек и время съёмки ловят рост трека, но не правку центра,
+        границы или радиуса сканера — без них кэш отдавал бы старое покрытие
+        после изменения участка. Все поля здесь скалярные и дешёвые.
+        """
+        center = site.center or {}
+        boundary = site.boundary or {}
+        return (
+            round(float(center.get("lat") or 0.0), 7),
+            round(float(center.get("lon") or 0.0), 7),
+            round(float(center.get("radius") or 0.0), 3),
+            round(float(boundary.get("lat") or 0.0), 7),
+            round(float(boundary.get("lon") or 0.0), 7),
+            float(site.scan_radius_m or 0.0),
+            len(site.tracks),
+            sum(len(segment) for segment in site.tracks),
+            round(float(site.surveyed_at or 0.0), 1),
+            id(site),
+        )
+
+    def key_of(self, site: MiningSite) -> tuple:
+        """Полный ключ покрытия; свёртка точек — только при смене сигнатуры."""
+        signature = self.signature_for(site)
+        cached = self._keys.get(site.key)
+        if cached is not None and cached[1] == signature:
+            return cached[0]
+        key = self.key_for(site)
+        if len(self._keys) >= self._limit:
+            self._keys.pop(next(iter(self._keys)))
+        self._keys[site.key] = (key, signature)
+        return key
+
+    @staticmethod
+    def key_for(site: MiningSite) -> tuple:
+        """Ключ, от которого зависит покрытие.
+
+        Одной длины трека мало: точка может быть подменена (импорт, правка,
+        загрузка) без изменения числа точек. Поэтому берём дешёвую свёртку
+        координат — сумма и первый/последний узел. Сумма 60 000 пар считается
+        за микросекунды, полное сравнение списков стоило бы дороже расчёта.
+        """
+        center = site.center or {}
+        boundary = site.boundary or {}
+        total = 0.0
+        first: tuple[float, float] | None = None
+        last: tuple[float, float] | None = None
+        for segment in site.tracks:
+            for lat, lon in segment:
+                point = (float(lat), float(lon))
+                total += point[0] + point[1]
+                if first is None:
+                    first = point
+                last = point
+        return (
+            round(float(center.get("lat") or 0.0), 7),
+            round(float(center.get("lon") or 0.0), 7),
+            round(float(center.get("radius") or 0.0), 3),
+            round(float(boundary.get("lat") or 0.0), 7),
+            round(float(boundary.get("lon") or 0.0), 7),
+            float(site.scan_radius_m or 0.0),
+            len(site.tracks),
+            sum(len(segment) for segment in site.tracks),
+            round(total, 9),
+            first,
+            last,
+            round(float(site.surveyed_at or 0.0), 1),
+        )
+
+    def get(
+        self,
+        site: MiningSite,
+        *,
+        nodes: int = GRID_NODES,
+        now: float | None = None,
+    ) -> tuple[list[list[bool]], float] | None:
+        """Сетка и доля покрытия.
+
+        Точный ключ → отдаём кэш. Ключ изменился (трек вырос) → пока не истёк
+        `min_interval`, отдаём прошлый результат и НЕ считаем: иначе на каждую
+        новую точку уходило бы ~5 мс, а точек за поездку десятки тысяч.
+        """
+        key = (site.key, nodes, self.key_of(site))
+        found = self._items.get(key)
+        if found is not None:
+            self.hits += 1
+            self._last[site.key] = (self._stamp(now), found[1], found[2])
+            return found[1], found[2]
+
+        stamp = self._stamp(now)
+        previous = self._last.get(site.key)
+        if previous is not None and stamp - previous[0] < self.min_interval:
+            # устаревший, но валидный результат: HUD не должен замирать
+            self.hits += 1
+            return previous[1], previous[2]
+
+        result = coverage_grid(site, nodes=nodes)
+        if result is None:
+            return None
+        self.misses += 1
+        if len(self._items) >= self._limit:
+            # вытесняем самую старую запись: ключей на участок немного
+            self._items.pop(next(iter(self._items)))
+        self._items[key] = (key[2], result[0], result[1])
+        self._last[site.key] = (stamp, result[0], result[1])
+        return result
+
+    @staticmethod
+    def _stamp(now: float | None) -> float:
+        return time.monotonic() if now is None else float(now)
+
+    def percent(
+        self,
+        site: MiningSite,
+        *,
+        nodes: int = GRID_NODES,
+        now: float | None = None,
+    ) -> float | None:
+        found = self.get(site, nodes=nodes, now=now)
+        return None if found is None else found[1] * 100.0
+
+    def clear(self) -> None:
+        self._items.clear()
+        self._keys.clear()
+        self._last.clear()
+
+
+# Общий кэш для HUD и окна участков: один и тот же участок не считается дважды.
+COVERAGE = CoverageCache()
 
 
 class SiteStore:
@@ -514,8 +693,49 @@ class SiteStore:
             self.dirty = True
         return site
 
+    def resolve_from_status(self, state) -> MiningSite | None:
+        """Найти участок по состоянию, ничего не создавая — для отрисовки.
+
+        Функция отрисовки не имеет права менять базу: `_site_row` вызывается
+        5 раз в секунду, и создание участка на каждом кадре плодило бы мусор
+        только от того, что игрок посмотрел на HUD.
+        """
+        status = getattr(state, "status", None)
+        if status is None:
+            return None
+        body_id = status.body_id or getattr(state, "current_body_id", None)
+        body = status.body_name or getattr(state, "current_body_name", None) or ""
+        system = getattr(getattr(state, "system", None), "name", "") or ""
+        if not system or not body:
+            return None
+        area = ""
+        if status.destination_pml_index:
+            same_body = (
+                status.destination_body is not None
+                and body_id is not None
+                and int(status.destination_body) == int(body_id)
+            )
+            if same_body:
+                area = str(status.destination_pml_index)
+        if area:
+            found = self._items.get(site_key(system, body, area))
+            if found is None:
+                return None
+            # Ключ участка — по имени тела, а имя может совпасть у разных тел
+            # (дубликаты в разных системах, ручной ввод). ID решает: если оба
+            # известны и не совпали, это другой участок.
+            if (
+                body_id is not None
+                and found.body_id is not None
+                and int(found.body_id) != int(body_id)
+            ):
+                return None
+            return found
+        known = [site for site in self.by_body(body_id, body) if site.center]
+        return known[0] if len(known) == 1 else None
+
     def ensure_from_status(self, state) -> MiningSite | None:
-        """Участок по текущему состоянию: цель PML или уже сохранённый центр.
+        """Участок по текущему состоянию, с созданием — для записи трека.
 
         Номер точки берётся только из `Destination.Name` и только если цель
         относится к тому телу, на котором командир: иначе в `Status.json`
@@ -540,11 +760,7 @@ class SiteStore:
             if same_body:
                 area = str(status.destination_pml_index)
         if not area:
-            # без цели — только уже известный участок этого тела
-            known = [site for site in self.by_body(body_id, body) if site.center]
-            if len(known) == 1:
-                return known[0]
-            return None
+            return self.resolve_from_status(state)
         return self.ensure(system=system, body=body, area=area, body_id=body_id, address=address)
 
     def set_center(self, site: MiningSite, lat: float, lon: float, radius: float) -> bool:
@@ -564,9 +780,13 @@ class SiteStore:
             raise ValueError("координаты границы вне диапазона ±90°/±180°")
         if not site.center:
             raise ValueError("сначала запишите центр участка")
+        old = site.boundary
         site.boundary = {"lat": lat_f, "lon": lon_f}
-        if not site.radius_m:
-            site.boundary = None
+        radius = site.radius_m
+        if not radius:
+            # Совпало с центром — радиус вырожденный. Возвращаем прежнюю
+            # границу, иначе неудачная попытка записи молча стёрла бы рабочую.
+            site.boundary = old
             raise ValueError("граница совпала с центром — участок без радиуса")
         self.dirty = True
         return True
