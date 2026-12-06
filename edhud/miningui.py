@@ -17,6 +17,7 @@ import threading
 import time
 import tkinter as tk
 from dataclasses import dataclass, field
+from tkinter import font as tkfont
 from tkinter import ttk
 
 from . import hotspots, mining, miningsearch, sellstations, values
@@ -771,12 +772,18 @@ class MiningTab:
         host.grid_rowconfigure(0, weight=1)
 
         style = ttk.Style()
+        try:
+            # высота строки по реальному междустрочному интервалу шрифта:
+            # «кегль * 2 + 6» при крупном кегле оставляла текст без воздуха
+            line = int(tkfont.Font(family=self.ui_family, size=self.ui_size).metrics("linespace"))
+        except Exception:
+            line = self.ui_size * 2
         style.configure(
             "Mining.Treeview",
             background=self.colors["row"],
             fieldbackground=self.colors["row"],
             foreground=self.colors["fg"],
-            rowheight=max(18, self.ui_size * 2 + 6),
+            rowheight=max(18, line + 6),
             borderwidth=0,
         )
         style.configure(

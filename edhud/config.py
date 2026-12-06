@@ -389,6 +389,10 @@ class Config:
     sphere_columns: dict[str, int] = field(default_factory=dict)
     mining_columns: dict[str, int] = field(default_factory=dict)
     carrier_columns: dict[str, int] = field(default_factory=dict)
+    # шрифт интерфейса, при котором записаны ширины колонок: по нему ширины
+    # пересчитываются под новый кегль, иначе крупный шрифт не влезает в колонки
+    layout_font_family: str = ""
+    layout_font_size: int = 0
     colors: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_COLORS))
     # служебное: конфиг прочитан с диска (значит, приложение вправе его сохранять).
     # Не сериализуется в файл — см. to_dict().

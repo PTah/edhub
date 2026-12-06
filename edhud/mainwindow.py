@@ -7,6 +7,7 @@ from __future__ import annotations
 import threading
 import time
 import tkinter as tk
+from tkinter import font as tkfont
 from tkinter import ttk
 from typing import Callable
 
@@ -526,8 +527,72 @@ def _paint_grid(widget: tk.Misc, bg: str | None = None) -> None:
     widget.configure(**opts)
 
 
-def _row_height(font_size: int) -> int:
-    return max(22, int(font_size) + 14)
+# запас строки по вертикали: рамка 1+1 px плюс воздух вокруг текста
+_ROW_TEXT_PAD = 6
+# высота строки для дефолтных ширин колонок из _BODY_SPEC/_ROUTE_SPEC
+_ROW_HEIGHT_BASE = 22
+# кегль, под который заданы дефолтные ширины колонок
+_FONT_SIZE_BASE = 9
+# горизонтальные отступы ячейки: padx=4 у метки + рамка ячейки (1+1)
+_CELL_PAD_X = 12
+# (family, size, weight) → высота строки в пикселях
+_LINE_HEIGHT_CACHE: dict[tuple, int] = {}
+# (family, size, weight) → Tk-шрифт для измерения текста
+_MEASURE_FONTS: dict[tuple, "tkfont.Font"] = {}
+
+
+def _font_key(family: str, size: int, weight: str = "normal") -> tuple:
+    """Ключ кэша метрик с учётом масштаба Tk.
+
+    Кегль в Tk задан в пунктах: при `tk scaling` 1.33 / 2.25 те же 12 pt
+    дают совсем другую высоту и ширину. Без масштаба в ключе второй прогон
+    в процессе получал метрики от первого (в тестах — от другого DPI).
+    """
+    try:
+        scaling = int(round(float(tk._default_root.tk.call("tk", "scaling")) * 1000))
+    except Exception:
+        scaling = 0
+    return (str(family), max(6, int(size)), str(weight), scaling)
+
+
+def _text_line_height(family: str, size: int, weight: str = "normal") -> int:
+    """Высота одной строки текста по метрикам Tk (учитывает DPI и кегль).
+
+    Нужна вместо арифметики «кегль + N»: при 125/150 % масштабе Windows и
+    крупном кегле междустрочный интервал растёт быстрее, чем кегль.
+    """
+    key = _font_key(family, size, weight)
+    cached = _LINE_HEIGHT_CACHE.get(key)
+    if cached:
+        return cached
+    try:
+        probe = tkfont.Font(family=str(family), size=max(6, int(size)), weight=weight)
+        linespace = int(probe.metrics("linespace"))
+    except Exception:
+        linespace = int(size) * 2 + 4
+    _LINE_HEIGHT_CACHE[key] = linespace
+    return linespace
+
+
+def _text_width(family: str, size: int, text: str, weight: str = "normal") -> int:
+    """Ширина текста в пикселях тем же шрифтом, что и у виджета."""
+    key = _font_key(family, size, weight)
+    probe = _MEASURE_FONTS.get(key)
+    if probe is None:
+        try:
+            probe = tkfont.Font(family=str(family), size=max(6, int(size)), weight=weight)
+        except Exception:
+            return int(len(str(text)) * max(6, int(size)) * 0.6)
+        _MEASURE_FONTS[key] = probe
+    try:
+        return int(probe.measure(str(text)))
+    except Exception:
+        return int(len(str(text)) * max(6, int(size)) * 0.6)
+
+
+def _row_height(font_size: int, family: str = "Segoe UI") -> int:
+    """Высота строки таблицы: сколько тексту реально нужно плюс запас."""
+    return max(22, _text_line_height(family, font_size) + _ROW_TEXT_PAD)
 
 
 def _fmt_clock(seconds: float) -> str:
@@ -696,7 +761,7 @@ class MainWindow:
             fieldbackground=COLORS["row"],
             foreground=COLORS["text"],
             borderwidth=0,
-            rowheight=_row_height(self._ui_size),
+            rowheight=_row_height(self._ui_size, self._ui_family),
             font=(self._ui_family, self._ui_size),
         )
         style.configure(
@@ -892,17 +957,60 @@ class MainWindow:
         self._schedule_save()
 
     def _load_column_widths(self) -> None:
+        """Ширины колонок из конфига, приведённые к текущему кеглю шрифта.
+
+        Ширины в `_BODY_SPEC`/`_ROUTE_SPEC` — пиксели под 9 pt Segoe UI.
+        Крупнее шрифт (или Windows на 125/150 %) требует и более широких
+        колонок, иначе шапка и текст ячеек обрезаются, а таблица выглядит
+        «расползшейся». Поэтому ширины пересчитываются по отношению высот
+        строки: сохранённые — от кегля, при котором их записали, дефолтные —
+        от базового 9 pt.
+        """
         if self.cfg is None:
             return
-        for key, width in (getattr(self.cfg, "bodies_columns", None) or {}).items():
-            if key in self._body_widths:
-                self._body_widths[key] = max(self._min_col_width(key), int(width))
-        for key, width in (getattr(self.cfg, "route_columns", None) or {}).items():
-            if key in self._route_widths:
-                self._route_widths[key] = max(self._min_col_width(key), int(width))
-        for key, width in (getattr(self.cfg, "sphere_columns", None) or {}).items():
-            if key in self._sphere_widths:
-                self._sphere_widths[key] = max(self._min_col_width(key), int(width))
+        # берём именно настройки кегля, а не self._ui_size: в __init__ ширины
+        # читаются раньше, чем apply_look выставит реальный размер
+        size = max(8, min(24, int(getattr(self.cfg, "ui_font_size", 0) or 9)))
+        family = getattr(self.cfg, "ui_font_family", None) or "Segoe UI"
+        row_h = _row_height(size, family)
+
+        def ratio(base_size: int, base_family: str) -> float:
+            if base_size <= 0:
+                return 1.0
+            base_h = _row_height(base_size, base_family or family)
+            value = row_h / base_h
+            return value if 0.5 <= value <= 3.0 else 1.0
+
+        saved_size = int(getattr(self.cfg, "layout_font_size", 0) or 0) or _FONT_SIZE_BASE
+        saved_family = str(getattr(self.cfg, "layout_font_family", "") or family)
+        saved_scale = ratio(saved_size, saved_family)
+        default_scale = ratio(_FONT_SIZE_BASE, family)
+
+        for attr, spec, cfg_map in (
+            ("_body_widths", _BODY_SPEC, getattr(self.cfg, "bodies_columns", None)),
+            ("_route_widths", _ROUTE_SPEC, getattr(self.cfg, "route_columns", None)),
+            ("_sphere_widths", None, getattr(self.cfg, "sphere_columns", None)),
+        ):
+            widths = getattr(self, attr, None)
+            if not widths:
+                continue
+            saved = cfg_map or {}
+            if spec is None:  # Sphere: дефолты держим в SPHERE_COLUMN_DEFAULTS
+                spec = tuple((k, "", v, "") for k, v in SPHERE_COLUMN_DEFAULTS.items())
+            defaults = {key: width for key, _t, width, _a in spec}
+            for key in list(widths):
+                if key in saved:
+                    widths[key] = max(
+                        self._min_col_width(key), int(round(int(saved[key]) * saved_scale))
+                    )
+                else:
+                    widths[key] = max(
+                        self._min_col_width(key),
+                        int(round(int(defaults.get(key, widths[key])) * default_scale)),
+                    )
+        # базу НЕ трогаем: ширины всегда пересчитываются заново от значений в
+        # конфиге и кегля, при котором их сохранили. Иначе повторный
+        # apply_look (их бывает несколько) умножал бы уже умноженные ширины.
 
     def _enable_layout_persist(self) -> None:
         """После первой отрисовки: починить рамку и разрешить запись геометрии."""
@@ -954,6 +1062,10 @@ class MainWindow:
         self.cfg.bodies_columns = dict(self._body_widths)
         self.cfg.route_columns = dict(self._route_widths)
         self.cfg.sphere_columns = dict(self._sphere_widths)
+        # запоминаем, при каком шрифте сняты ширины: следующий запуск с другим
+        # кеглем/DPI пересчитает их пропорционально
+        self.cfg.layout_font_family = self._ui_family
+        self.cfg.layout_font_size = int(self._ui_size)
         self.cfg.bodies_sort = self._body_sort
         self.cfg.bodies_sort_desc = self._body_sort_desc
         try:
@@ -974,9 +1086,30 @@ class MainWindow:
     def _min_col_width(self, key: str) -> int:
         return max(MIN_COL_WIDTH, int(MIN_COL_WIDTHS.get(key, MIN_COL_WIDTH)))
 
+    def _header_min_width(self, key: str) -> int:
+        """Минимум по тексту шапки текущим шрифтом (+стрелка сортировки).
+
+        Иначе после увеличения кегля шапка обрезается, а колонка остаётся
+        прежней ширины — визуально «таблица расползлась».
+        """
+        title = ""
+        for columns in (BODY_COLUMNS, ROUTE_COLUMNS):
+            for col_key, col_title, _w, _a in columns:
+                if col_key == key:
+                    title = str(col_title)
+                    break
+            if title:
+                break
+        if not title:
+            return self._min_col_width(key)
+        # шапка рисуется полужирным; стрелка ▼/▲ добавляется к сортируемой колонке
+        text = _header_text(title, key, self._body_sort, self._body_sort_desc)
+        need = _text_width(self._ui_family, self._ui_size, text, weight="bold")
+        return max(self._min_col_width(key), need + _CELL_PAD_X)
+
     def _col_width(self, table: str, key: str, default: int) -> int:
         widths = self._body_widths if table == "bodies" else self._route_widths
-        return max(self._min_col_width(key), int(widths.get(key, default)))
+        return max(self._header_min_width(key), int(widths.get(key, default)))
 
     def _table_spec(self, table: str) -> tuple[tuple, dict[str, int]]:
         if table == "bodies":
@@ -995,7 +1128,7 @@ class MainWindow:
         """Ширины строго из настроек — без автодотяжки «Система» на всю ширину окна."""
         columns, widths_map = self._table_spec(table)
         return [
-            max(self._min_col_width(key), int(widths_map[key]))
+            max(self._header_min_width(key), int(widths_map[key]))
             for key, _title, _default, _anchor in columns
         ]
 
@@ -1003,6 +1136,8 @@ class MainWindow:
         """Одинаковые пиксельные ширины у хедера и строк — иначе колонки разъезжаются."""
         del avail  # раньше сюда отдавали stretch; больше не раздуваем колонки
         widths = self._effective_widths(table)
+        row_h = _row_height(self._ui_size, self._ui_family)
+        head_h = row_h + 8
         if table == "bodies":
             header, inner = self._bodies_header, self._bodies_inner
             clip = getattr(self, "_bodies_header_clip", None)
@@ -1018,16 +1153,21 @@ class MainWindow:
             header.place_configure(anchor="nw", width=total)
         except tk.TclError:
             pass
+        # Высоту тоже выравниваем: после смены кегля старые боксы оставались
+        # прежней высоты, текст упирался в линии сетки и обрезался.
         for index, width in enumerate(widths):
             for box in header.grid_slaves(row=0, column=index):
-                box.configure(width=width)
+                try:
+                    box.configure(width=width, height=head_h)
+                except tk.TclError:
+                    pass
             for box in inner.grid_slaves(column=index):
                 try:
-                    box.configure(width=width)
+                    box.configure(width=width, height=row_h)
                 except tk.TclError:
                     pass
         if clip is not None:
-            clip.configure(height=_row_height(self._ui_size) + 10)
+            clip.configure(height=head_h + 2)
         return widths
 
     def _set_col_width(self, table: str, index: int, width: int) -> None:
@@ -1154,7 +1294,7 @@ class MainWindow:
         host.grid_columnconfigure(0, weight=1)
         host.grid_rowconfigure(1, weight=1)
 
-        clip = tk.Frame(host, bg=COLORS["panel"], height=_row_height(self._ui_size) + 10)
+        clip = tk.Frame(host, bg=COLORS["panel"], height=_row_height(self._ui_size, self._ui_family) + 10)
         clip.grid(row=0, column=0, sticky="ew")
         clip.grid_propagate(False)
         setattr(self, f"_{table}_header_clip", clip)
@@ -1167,7 +1307,7 @@ class MainWindow:
             for key, _t, default, _a in columns
         ]
         labels: list[tk.Label] = []
-        head_h = _row_height(self._ui_size) + 8
+        head_h = _row_height(self._ui_size, self._ui_family) + 8
         for index, (key, title, _default_w, anchor) in enumerate(columns):
             width = pixel_widths[index]
             header.grid_columnconfigure(index, minsize=width, weight=0, pad=0)
@@ -1586,7 +1726,7 @@ class MainWindow:
         parent = self._bodies_inner if table == "bodies" else self._route_inner
         bg = bg or COLORS["row"]
         fg = fg or COLORS["text"]
-        height = _row_height(self._ui_size)
+        height = _row_height(self._ui_size, self._ui_family)
         box = self._make_box(parent, width, height, bg)
         label = tk.Label(
             box,
@@ -1761,6 +1901,10 @@ class MainWindow:
         self._last_key = None
         self._last_route_key = None
         self._clear_body_rows()
+        # маршрут пересобираем с нуля: у старых ячеек прежний кегль и высота
+        if getattr(self, "_route_inner", None) is not None:
+            self._clear_route_rows()
+            self._route_systems = None
         if getattr(self, "mining_tab", None) is not None:
             self.mining_tab.refresh_i18n(self.cfg)
         if self._state is not None:
@@ -1890,12 +2034,12 @@ class MainWindow:
             getattr(self, gutter_name).configure(bg=COLORS["bg"])
             clip = getattr(self, f"_{table}_header_clip", None)
             if clip is not None:
-                clip.configure(bg=COLORS["panel"], height=_row_height(self._ui_size) + 10)
+                clip.configure(bg=COLORS["panel"], height=_row_height(self._ui_size, self._ui_family) + 10)
             for label in labels:
                 label.configure(bg=COLORS["panel"], fg=COLORS["fg"], font=font)
                 parent = label.master
                 if isinstance(parent, tk.Frame):
-                    parent.configure(bg=COLORS["panel"], height=_row_height(self._ui_size) + 8)
+                    parent.configure(bg=COLORS["panel"], height=_row_height(self._ui_size, self._ui_family) + 8)
                     _paint_grid(parent, COLORS["panel"])
             self._apply_column_geometry(table)
         if getattr(self, "frm_carrier", None) is not None:
@@ -2787,7 +2931,7 @@ class MainWindow:
             route.hops, self._route_here, state.jump_arrow_system()
         )
         self._route_col_px = self._apply_column_geometry("route")
-        row_h = _row_height(self._ui_size)
+        row_h = _row_height(self._ui_size, self._ui_family)
         total_w = sum(self._route_col_px)
         total_h = self._route_hops_total * row_h
         # Фиксированная высота внутреннего полотна = все строки маршрута;
@@ -2878,7 +3022,7 @@ class MainWindow:
         total = self._route_hops_total
         if total <= 0:
             return
-        row_h = _row_height(self._ui_size)
+        row_h = _row_height(self._ui_size, self._ui_family)
         try:
             top = int(self._route_canvas.canvasy(0))
             view_h = max(1, int(self._route_canvas.winfo_height()))
@@ -2897,6 +3041,7 @@ class MainWindow:
                         label.master.grid_forget()
                 self._route_materialized.discard(row)
         widths = self._route_col_px
+        row_h = _row_height(self._ui_size, self._ui_family)
         for row in range(first, last + 1):
             data = self._route_rows.get(row)
             if data is None:
@@ -2904,7 +3049,9 @@ class MainWindow:
             self._route_apply_row(row, data)
             for col, label in enumerate(data["labels"]):
                 box = label.master
-                box.configure(width=widths[col])
+                # высоту ставим при каждой материализации: бокс мог пережить
+                # смену кегля «спрятанным» в grid_forget и остаться прежней высоты
+                box.configure(width=widths[col], height=row_h)
                 if not box.grid_info():
                     box.grid(row=row, column=col, sticky="nsew")
             self._route_materialized.add(row)
@@ -2913,7 +3060,7 @@ class MainWindow:
         here = self._route_here
         if here is None or self._route_hops_total <= 0:
             return
-        row_h = _row_height(self._ui_size)
+        row_h = _row_height(self._ui_size, self._ui_family)
         total_h = self._route_hops_total * row_h
         self._route_canvas.yview_moveto(max(0.0, (here * row_h) / max(1, total_h)))
 

@@ -210,5 +210,158 @@ class IndependentPaintingTests(unittest.TestCase):
         self.assertEqual(painted, ["overlay"], "падение окна заблокировало HUD")
 
 
+class FontSizeTableTests(unittest.TestCase):
+    """Смена кегля не должна разваливать таблицы Bodies/Route.
+
+    Раньше высота строки считалась как «кегль + 14» — при крупном шрифте
+    междустрочный интервал оказывался больше строки, текст обрезался
+    линиями сетки, а колонки с коротким заголовком не вмещали шапку.
+    """
+
+    def setUp(self) -> None:
+        from unittest import mock
+
+        from edhud import mainwindow as mw
+        from edhud.config import Config
+
+        # apply_look перезаписывает модульную палитру — вернём её после теста,
+        # иначе цвета «протекают» в соседние тесты
+        self._colors_backup = dict(mw.COLORS)
+        # окно по таймеру сохраняет раскладку в НАСТОЯЩИЙ config.json игрока:
+        # подменяем запись на заглушку, тесты не должны трогать настройки
+        self._save_patch = mock.patch.object(Config, "save", lambda self, path=None: path)
+        self._save_patch.start()
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.cfg = Config()
+        self.cfg.ui_font_size = 9
+        self.window = MainWindow(self.root, cfg=self.cfg)
+        self.window._layout_ready = True
+        state = _state_with_bodies()
+        state.route = self._route()
+        state.view_tab = "route"
+        self.window.update_state(state)
+        self.window.win.geometry("900x420")
+        self.window.win.deiconify()
+        self.window.win.update_idletasks()
+        self.window.win.update()
+
+    def tearDown(self) -> None:
+        from edhud import mainwindow as mw
+
+        self.window.destroy()
+        self.root.destroy()
+        self._save_patch.stop()
+        mw.COLORS.clear()
+        mw.COLORS.update(self._colors_backup)
+
+    @staticmethod
+    def _route():
+        from edhud.route import Route, RouteHop
+
+        return Route(
+            hops=[
+                RouteHop(system=f"Eord Prau CK-G c27-{index}", star_class="M", distance=75.9 + index)
+                for index in range(40)
+            ]
+        )
+
+    def _apply(self, size: int) -> None:
+        from edhud import mainwindow as mw
+
+        self.cfg.ui_font_size = size
+        self.window.apply_look(self.cfg)
+        self.window.update_state(self.window._state)
+        self.window.win.update_idletasks()
+        self.window.win.update()
+        self.assertTrue(mw)
+
+    def _row_height(self) -> int:
+        from edhud.mainwindow import _row_height
+
+        return _row_height(self.window._ui_size, self.window._ui_family)
+
+    def test_row_height_fits_font(self) -> None:
+        """Строка выше междустрочного интервала шрифта — иначе текст обрезан."""
+        from edhud.mainwindow import _text_line_height
+
+        for size in (9, 12, 16, 20):
+            self._apply(size)
+            line = _text_line_height(self.window._ui_family, self.window._ui_size)
+            self.assertGreater(
+                self._row_height(),
+                line,
+                f"при кегле {size} строка {self._row_height()} px не вмещает текст {line} px",
+            )
+
+    def test_headers_fit_in_columns(self) -> None:
+        """Шапка не шире своей колонки — иначе текст наезжает на соседей."""
+        from tkinter import font as tkfont
+
+        from edhud.mainwindow import BODY_COLUMNS, ROUTE_COLUMNS
+
+        for size in (9, 12, 16):
+            self._apply(size)
+            for labels_attr, columns in (
+                ("_header_labels", BODY_COLUMNS),
+                ("_route_header_labels", ROUTE_COLUMNS),
+            ):
+                for label, (_key, title, _w, _a) in zip(getattr(self.window, labels_attr), columns):
+                    font = tkfont.Font(font=label.cget("font"))
+                    need = font.measure(label.cget("text"))
+                    have = label.master.winfo_width()
+                    self.assertGreater(
+                        have,
+                        need,
+                        f"кегль {size}: шапка {title!r} просит {need} px, а колонка {have} px",
+                    )
+
+    def test_route_rows_scale_with_font(self) -> None:
+        """Строки Route перерисовываются под новый кегль, а не остаются мелкими."""
+        self._apply(9)
+        before = self._row_height()
+        self._apply(16)
+        after = self._row_height()
+        self.assertGreater(after, before)
+        for row, data in self.window._route_rows.items():
+            height = data["labels"][0].master.winfo_height()
+            if height > 1:  # демонстрационные окна могут быть ещё не разложены
+                self.assertEqual(height, after, f"строка {row} осталась высотой {height} px")
+        self.assertEqual(self.window._route_inner.winfo_height(), self.window._route_hops_total * after)
+
+    def test_column_widths_grow_with_font(self) -> None:
+        """Колонки расширяются вместе с кеглем — иначе текст не влезает по ширине."""
+        self._apply(9)
+        small = dict(self.window._body_widths)
+        self._apply(16)
+        large = dict(self.window._body_widths)
+        self.assertGreater(large["name"], small["name"])
+        self.assertGreater(large["type"], small["type"])
+
+    def test_saved_widths_rescale_for_new_font(self) -> None:
+        """Ширины, сохранённые при 9 pt, пересчитываются под крупный кегль."""
+        from edhud.config import Config
+        from edhud.mainwindow import MainWindow
+
+        cfg = Config()
+        cfg.bodies_columns = {"name": 200, "type": 140}
+        cfg.layout_font_family = cfg.ui_font_family
+        cfg.layout_font_size = 9
+        cfg.ui_font_size = 18
+        window = MainWindow(self.root, cfg=cfg)
+        try:
+            self.assertGreater(window._body_widths["name"], 200)
+            self.assertGreater(window._body_widths["type"], 140)
+        finally:
+            window.destroy()
+    def test_repeated_apply_look_keeps_widths(self) -> None:
+        """Повторный apply_look не раздувает колонки до бесконечности."""
+        self._apply(14)
+        before = dict(self.window._body_widths)
+        self.window.apply_look(self.cfg)
+        self.window.apply_look(self.cfg)
+        self.assertEqual(dict(self.window._body_widths), before)
+
+
 if __name__ == "__main__":
     unittest.main()
