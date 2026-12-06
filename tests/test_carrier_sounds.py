@@ -233,9 +233,33 @@ class WaveNormalizeTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "win32", "winsound только на Windows")
     def test_builtin_play_does_not_raise(self) -> None:
-        """Регресс: раньше в SND_MEMORY уходил сырой PCM без заголовка."""
+        """Регресс: раньше в SND_MEMORY уходил сырой PCM без заголовка.
+
+        Сам звук в тестах не проигрывается: `winsound` пишет прямо в колонки,
+        и прогон набора оборачивался корабельным колоколом из динамиков.
+        Проверяем подготовку данных (нормализация + заголовок WAV), а вызов
+        `PlaySound` подменяем — важно, что туда уходит целый WAV.
+        """
+        import winsound
+        from unittest import mock
+
         path = carriersound.builtin_path(carriersound.PREPARE)
-        carriersound._play_file(path)
+        self.assertTrue(path.is_file(), path)
+        played: list[bytes] = []
+
+        def fake_play_sound(data, flags):
+            played.append(bytes(data))
+
+        with mock.patch.object(winsound, "PlaySound", side_effect=fake_play_sound):
+            carriersound._play_file(path)
+
+        self.assertEqual(len(played), 1, "звук должен быть подготовлен")
+        wav = played[0]
+        self.assertTrue(wav.startswith(b"RIFF"))
+        with wave.open(io.BytesIO(wav), "rb") as check:
+            self.assertEqual(check.getnchannels(), 1)
+            self.assertEqual(check.getsampwidth(), 2)
+            self.assertGreater(check.getnframes(), 0)
 
 
 if __name__ == "__main__":
