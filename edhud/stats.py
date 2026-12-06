@@ -174,7 +174,8 @@ class StatsStore:
                 "version": 1,
                 "sessions": [item.to_persist() for item in self.sessions],
             }
-            self.path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+            if not config.write_json_atomic(self.path, payload):
+                return False
             self._last_save = time.time()
             return True
         except OSError:

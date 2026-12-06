@@ -326,6 +326,30 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _install_hang_watchdog() -> object | None:
+    """Писать стеки Python, если GUI перестал отвечать.
+
+    `faulthandler.dump_traceback_later` не останавливает процесс: он только
+    складывает в файл, на чём именно встал главный поток. Без этого «программа
+    зависла» не диагностируется: окон уже нет, а лог молчит. Файл рядом с
+    остальными: `%LOCALAPPDATA%/EliteDangerousHUD/hang_trace.log`.
+    """
+    try:
+        import faulthandler
+        from edhud import config as config_mod
+
+        path = config_mod.app_dir() / "hang_trace.log"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = path.open("a", encoding="utf-8")
+        handle.write(f"\n=== EDHUD {time.strftime('%Y-%m-%d %H:%M:%S')} старт ===\n")
+        handle.flush()
+        # 20 с без ответа — уже зависание, а не «долгий кадр»
+        faulthandler.dump_traceback_later(20, repeat=True, file=handle, exit=False)
+        return handle
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     # Самоприменение обновления: тот же EDHUD.exe, без PowerShell и .ps1.
@@ -341,7 +365,23 @@ def main(argv: list[str] | None = None) -> int:
     if not getattr(args, "func", None):
         parser.print_help()
         return 1
-    return int(args.func(args) or 0)
+    watchdog = None
+    if args.cmd == "run":
+        watchdog = _install_hang_watchdog()
+    try:
+        return int(args.func(args) or 0)
+    finally:
+        if watchdog is not None:
+            try:
+                import faulthandler
+
+                faulthandler.cancel_dump_traceback_later()
+            except (ImportError, AttributeError):
+                pass
+            try:
+                watchdog.close()
+            except (OSError, ValueError):
+                pass
 
 
 if __name__ == "__main__":

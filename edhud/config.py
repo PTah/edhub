@@ -94,6 +94,35 @@ def config_path() -> Path:
     return app_dir() / "config.json"
 
 
+def write_json_atomic(path: Path, payload, *, indent: int | None = 1) -> bool:
+    """Записать JSON так, чтобы сбой не оставил полфайла.
+
+    Игра и наши базы (`deposits.json`, `sites.json`, `stats.json`) пишутся
+    целиком на каждом изменении. `write_text` при падении процесса или
+    заполненном диске оставляет обрезанный JSON — и весь накопленный каталог
+    пропадает. Пишем во временный файл рядом и подменяем одним `replace`,
+    который на NTFS атомарен.
+    """
+    target = Path(path)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(target.name + ".tmp")
+        text = json.dumps(payload, ensure_ascii=False, indent=indent, allow_nan=False)
+        with tmp.open("w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, target)
+        return True
+    except (OSError, ValueError, TypeError):
+        # временный файл не должен копиться рядом с базой
+        try:
+            Path(str(target) + ".tmp").unlink()
+        except OSError:
+            pass
+        return False
+
+
 # ------------------------------------------------------------------ бэкапы
 # Сколько последних версий настроек держим. Каталог — `cfg_backup` рядом с
 # config.json, то есть в рабочей папке приложения.
@@ -462,7 +491,9 @@ class Config:
             backup_config(path)
         except OSError:
             pass
-        path.write_text(json.dumps(self.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
+        # атомарно: сбой посреди записи иначе оставит конфиг без ключей и темы
+        if not write_json_atomic(path, self.to_dict(), indent=2):
+            raise OSError(f"не удалось записать настройки: {path}")
         return path
 
     @classmethod

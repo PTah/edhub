@@ -186,19 +186,51 @@ class JournalWatcher(threading.Thread):
     def read_status(self) -> None:
         path = self.folder / "Status.json"
         try:
-            mtime = path.stat().st_mtime
+            stat = path.stat()
         except OSError:
             return
+        mtime = stat.st_mtime
         if mtime == self._status_mtime:
             return
-        self._status_mtime = mtime
-        try:
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
-        except (OSError, json.JSONDecodeError):
+        data = self._read_json_atomic(path)
+        if data is None:
+            # mtime НЕ запоминаем: файл могли прочитать в момент перезаписи
+            # игрой. Иначе битая версия осталась бы «последней» до следующего
+            # изменения файла и координаты замерли бы.
             return
+        # Файл мог измениться, пока мы его читали, — тогда прочитанное
+        # принадлежит уже другому кадру Status.json. Повторим на следующем тике.
+        try:
+            if path.stat().st_mtime != mtime:
+                return
+        except OSError:
+            return
+        self._status_mtime = mtime
         self.state.apply_status(data)
         if self.on_status:
             self.on_status()
+
+    @staticmethod
+    def _read_json_atomic(path: Path) -> dict | None:
+        """Прочитать JSON, который игру пишет целиком и очень часто.
+
+        `read_text` может поймать файл посреди записи: тогда приходит обрезанный
+        JSON. Второй попытки достаточно — игра переписывает `Status.json`
+        каждую секунду, и следующий тик всё равно его прочитает.
+        """
+        for _attempt in range(2):
+            try:
+                raw = path.read_bytes()
+            except OSError:
+                return None
+            if not raw:
+                return None
+            try:
+                data = json.loads(raw.decode("utf-8-sig"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            return data if isinstance(data, dict) else None
+        return None
 
     # ------------------------------------------------------------- navroute
     def read_navroute(self) -> None:

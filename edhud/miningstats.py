@@ -20,6 +20,35 @@ from . import mining
 # Соседние MiningRefined одного ресурса на одном теле склеиваются в одну залежь.
 DEPOSIT_MERGE_M = 200.0
 
+# Окно привязки элемента к добытому минералу, секунды. Игра не связывает
+# `MaterialCollected` с конкретной залежью, поэтому остаётся только близость
+# по времени внутри одного сеанса копки. 2 с — как в StratumScan/
+# PlanetarySurvey: тоньше окно рвётся на лагах, шире — цепляет соседнюю тонну.
+MATERIAL_WINDOW_SEC = 2.0
+
+# После этих событий связь «минерал ↔ элемент» заведомо рвётся: игрок сменил
+# сеанс копки, планету или систему, либо вышел из игры.
+MINING_SESSION_BREAKS: frozenset[str] = frozenset(
+    {
+        "LoadGame",
+        "Shutdown",
+        "Died",
+        "Resurrect",
+        "FSDJump",
+        "CarrierJump",
+        "SupercruiseEntry",
+        "Liftoff",
+        "DockSRV",
+        "Embark",
+        "Disembark",
+    }
+)
+# События, означающие «ТРП на поверхности» / «ТРП больше не на поверхности».
+SRV_LAUNCH = frozenset({"LaunchSRV"})
+SRV_DISEMBARK: frozenset[str] = frozenset(
+    {"DockSRV", "Embark", "Disembark", "Shutdown", "Died", "Resurrect", "FSDJump", "SupercruiseEntry", "Liftoff", "LoadGame"}
+)
+
 
 @dataclass
 class Rock:
@@ -96,6 +125,22 @@ class MiningMetrics:
         self.surface_tons: int = 0  # тонны с поверхности (SRV / Rhino)
         self.started: float = 0.0
         self.last_event_ts: float = 0.0
+        # статистика «минерал × элемент»: сеанс копки и добытое в нём
+        self.session_seq: int = 0
+        self.aboard_srv: bool = False
+        # сеанс → [(время, минерал)] и собранное сырьё того же сеанса
+        self._mined_by_session: dict[int, list[tuple[float, str]]] = {}
+        self._elements: dict[str, dict[str, int]] = {}
+        self.elements_ambiguous: int = 0
+        self.elements_unmatched: int = 0
+
+    @property
+    def elements(self) -> dict[str, dict[str, int]]:
+        """«минерал → {элемент: штук}» — привязка по времени, не данные игры.
+
+        Копия, чтобы UI не мог испортить счётчики сеанса.
+        """
+        return {mineral: dict(items) for mineral, items in self._elements.items()}
 
     # --------------------------------------------------------------- приём
     def apply(self, event: dict, now: float | None = None, *, surface: dict | None = None) -> bool:
@@ -106,6 +151,8 @@ class MiningMetrics:
             return self._on_prospected(event, now)
         if name == "MiningRefined":
             return self._on_refined(event, now, surface=surface)
+        if name == "MaterialCollected":
+            return self._on_material(event, now)
         if name == "Cargo":
             return self._on_cargo(event, now)
         if name == "MarketSell":
@@ -114,6 +161,21 @@ class MiningMetrics:
             self.reset()
             return True
         return False
+
+    def boundary(self, event_name: str) -> None:
+        """Граница сеанса копки: дальше связывать минерал с элементом нельзя.
+
+        Вызывается из `GameState.apply` на переходах, после которых залежь,
+        к которой относится `MiningRefined`, уже не та: вход в игру, взлёт,
+        посадка ТРП в корабль, выход, прыжок, смерть.
+        """
+        name = str(event_name or "")
+        if name == "LaunchSRV":
+            self.aboard_srv = True
+        elif name in SRV_DISEMBARK:
+            self.aboard_srv = False
+        if name in MINING_SESSION_BREAKS:
+            self.session_seq += 1
 
     def _on_prospected(self, event: dict, now: float) -> bool:
         materials: dict[str, float] = {}
@@ -173,8 +235,46 @@ class MiningMetrics:
     def _on_refined(self, event: dict, now: float, *, surface: dict | None = None) -> bool:
         label = _material_name(event) or "?"
         self.refined[label] = self.refined.get(label, 0) + 1
+        # тонна в сеансе: по ней потом ищется пара для `MaterialCollected`
+        self._mined_by_session.setdefault(self.session_seq, []).append((now, label))
         if surface:
             self._note_surface_deposit(label, surface, now)
+        self.last_event_ts = now
+        return True
+
+    def _on_material(self, event: dict, now: float) -> bool:
+        """`MaterialCollected` (только Raw): запомнить и связать с минералом.
+
+        Игра не даёт ссылки на залежь, поэтому элемент приписывается минералу,
+        если в пределах `MATERIAL_WINDOW_SEC` в том же сеансе добывался ровно
+        один минерал. Несколько кандидатов — счётчик «неоднозначных», ноль
+        кандидатов — «без пары»; выдумывать связь нельзя, иначе матрица
+        «минерал × элемент» начнёт врать.
+        """
+        if str(event.get("Category") or "").strip().lower() != "raw":
+            return False
+        key = mining.material_canonical(event.get("Name"))
+        try:
+            count = int(event.get("Count") or 0)
+        except (TypeError, ValueError):
+            return False
+        if not key or count <= 0:
+            return False
+        mined = self._mined_by_session.get(self.session_seq) or []
+        nearby = [
+            (ts, mineral)
+            for ts, mineral in mined
+            if abs(ts - now) <= MATERIAL_WINDOW_SEC
+        ]
+        candidates = {mineral for _ts, mineral in nearby}
+        if len(candidates) == 1:
+            mineral = candidates.pop()
+            bucket = self._elements.setdefault(mineral, {})
+            bucket[key] = bucket.get(key, 0) + count
+        elif candidates:
+            self.elements_ambiguous += count
+        else:
+            self.elements_unmatched += count
         self.last_event_ts = now
         return True
 
@@ -379,6 +479,66 @@ class MiningMetrics:
         return " · ".join(lines) if len(lines) == 1 else " | ".join(lines)
 
 
+def element_columns(order: dict[tuple[int, int], str] | None = None) -> list[tuple[str, int]]:
+    """Колонки матрицы: `(элемент, грейд)` в порядке обмена Material Trader.
+
+    `order` — переопределение `{(линия, грейд): имя}`; по умолчанию порядок
+    берётся из `mining.RAW_MATERIAL_LINES`.
+    """
+    if order is None:
+        rows: list[tuple[str, int]] = []
+        for _line, items in enumerate(mining.RAW_MATERIAL_LINES):
+            rows.extend((name, grade) for grade, name in enumerate(items, start=1))
+        return rows
+    return [(name, grade) for (_line, grade), name in sorted(order.items())]
+
+
+def element_matrix(
+    elements: dict[str, dict[str, int]] | None,
+    tonnes: dict[str, int] | None = None,
+    *,
+    columns: list[tuple[str, int]] | None = None,
+    sort_by: str = "tons",
+    descending: bool = True,
+) -> tuple[list[tuple[str, int, list[int]]], tuple[str, int, list[int]] | None]:
+    """Строки таблицы «добыто минерала × какие элементы с ним падали».
+
+    Возвращает `(rows, total)`: строка — `(минерал, тонн, [штук по колонкам])`,
+    `total` — сумма внизу. Тонны берутся из `refined`, поэтому минерал без
+    привязанных элементов тоже попадает в таблицу — с нулями.
+    """
+    cols = columns
+    if cols is None:
+        cols = element_columns()
+    tonnes_map = dict(tonnes or {})
+    data = elements or {}
+    names = set(tonnes_map) | set(data)
+    rows: list[tuple[str, int, list[int]]] = []
+    for mineral in names:
+        per = data.get(mineral) or {}
+        tons = int(tonnes_map.get(mineral, 0) or 0)
+        values = [int(per.get(name, 0) or 0) for name, _grade in cols]
+        if tons <= 0 and not any(values):
+            continue
+        rows.append((mineral, tons, values))
+    if sort_by == "name":
+        rows.sort(key=lambda row: row[0].casefold(), reverse=descending)
+    else:
+        index = next((i for i, (name, _g) in enumerate(cols) if name == sort_by), None)
+        if index is None:
+            rows.sort(key=lambda row: (row[1], sum(row[2])), reverse=descending)
+        else:
+            rows.sort(key=lambda row: (row[2][index], row[1]), reverse=descending)
+    total: tuple[str, int, list[int]] | None = None
+    if rows:
+        total = (
+            "",
+            sum(row[1] for row in rows),
+            [sum(row[2][i] for row in rows) for i in range(len(cols))],
+        )
+    return rows, total
+
+
 def surface_distance_m(lat1: float, lon1: float, lat2: float, lon2: float, radius_m: float) -> float:
     """Расстояние по сфере планеты, метры."""
     if radius_m <= 0:
@@ -406,7 +566,17 @@ def _clean_name(value: str) -> str:
         for prefix in ("Codex_Ent_", "SAA_SignalType_"):
             if text.startswith(prefix):
                 text = text[len(prefix) :]
-        text = text.replace("_Name", "").replace("_", " ")
+        # игра пишет и `_Name`, и `_name` — регистр зависит от типа записи
+        lower = text.lower()
+        for suffix in ("_name", "_localised"):
+            if lower.endswith(suffix):
+                text = text[: -len(suffix)]
+                break
+        text = text.replace("_", " ")
+    # для сырья есть точная таблица: `lead` → `Lead`, `sulfur` → `Sulphur`
+    raw = mining.material_canonical(text)
+    if mining.material_grade(raw):
+        return raw
     return mining.canonical_mineral(text)
 
 

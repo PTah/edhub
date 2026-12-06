@@ -2196,16 +2196,20 @@ class BodyColorTests(unittest.TestCase):
                 col: (_label(0, col).cget("text"), _label(0, col).cget("fg"))
                 for col in (columns["bio"], columns["geo"], columns["pml"])
             }
-            self.assertEqual(painted[columns["bio"]][1], "#7ddb6a")
-            self.assertEqual(painted[columns["geo"]][1], "#ff5f56")
-            self.assertEqual(painted[columns["pml"]][1], "#000000")
+            # цвета берём из живой палитры окна: `COLORS` перезаписывается темой
+            # из настроек, и литерал ломал бы тест при смене темы
+            from edhud.mainwindow import COLORS
+
+            self.assertEqual(painted[columns["bio"]][1], COLORS["ok"])
+            self.assertEqual(painted[columns["geo"]][1], COLORS["bad"])
+            self.assertEqual(painted[columns["pml"]][1], COLORS["ink"])
             zeros = {
                 col: _label(1, col).cget("fg")
                 for col in (columns["bio"], columns["geo"], columns["pml"])
             }
-            self.assertEqual(zeros[columns["bio"]], "#e8e8e8")
-            self.assertEqual(zeros[columns["geo"]], "#e8e8e8")
-            self.assertEqual(zeros[columns["pml"]], "#e8e8e8")
+            self.assertEqual(zeros[columns["bio"]], COLORS["text"])
+            self.assertEqual(zeros[columns["geo"]], COLORS["text"])
+            self.assertEqual(zeros[columns["pml"]], COLORS["text"])
             # хедер и строка одной ширины и на одной вертикали — колонки не разъезжаются
             self.assertEqual(window._bodies_header.place_info().get("anchor"), "nw")
             self.assertEqual(window._route_header.place_info().get("anchor"), "nw")

@@ -568,6 +568,7 @@ class MiningTab:
         belt_store=None,
         hotspot_store=None,
         deposit_store=None,
+        site_store=None,
         spansh_index=None,
         on_target=None,
         on_copy_system=None,
@@ -583,6 +584,7 @@ class MiningTab:
         self.belt_store = belt_store
         self.hotspot_store = hotspot_store
         self.deposit_store = deposit_store
+        self.site_store = site_store
         self.spansh_index = spansh_index
         self.on_target = on_target or (lambda _name: None)
         self.on_copy_system = on_copy_system
@@ -731,6 +733,19 @@ class MiningTab:
             font=(self.ui_family, self.ui_size),
         )
         self.deposits_button.pack(side="left", padx=(0, 6))
+        self.sites_button = tk.Button(
+            bar,
+            text=t("mining.sites_btn"),
+            command=self.open_sites,
+            bg=self.colors["panel"],
+            fg=self.colors["fg"],
+            activebackground=self.colors["accent"],
+            activeforeground=self.colors["bg"],
+            relief="flat",
+            padx=10,
+            font=(self.ui_family, self.ui_size),
+        )
+        self.sites_button.pack(side="left", padx=(0, 6))
         self.save_button = tk.Button(
             bar,
             text=t("mining.save_belt"),
@@ -1292,3 +1307,16 @@ class MiningTab:
         )
         self.belt_store.upsert(belt)
         self._status.set(t("mining.saved", body=row.body))
+
+    # ------------------------------------------------------------- участки
+    def open_sites(self) -> None:
+        """Окно участков: центр, граница, радиус сканера и покрытие."""
+        if self.site_store is None:
+            self._status.set(t("mining.sites_unavailable"))
+            return
+        from .sitesui import SitesWindow
+
+        try:
+            SitesWindow(self.frame, self.site_store, self.colors, self.ui_family, self.ui_size)
+        except tk.TclError:
+            pass

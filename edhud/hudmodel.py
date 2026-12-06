@@ -13,7 +13,7 @@ import re
 import time
 from dataclasses import dataclass, field
 
-from . import bio, codex, values
+from . import bio, codex, sites, values
 from .i18n import jumps_word, t
 from .model import FIRST_LOGGED_MULTIPLIER, Body, GameState, RadarView
 
@@ -424,6 +424,40 @@ def _mining_row(state: GameState) -> Row | None:
     return row
 
 
+def _site_row(state: GameState, site_store, track_count: int = 0) -> Row | None:
+    """Строка участка: на какой точке PML стоим и сколько уже обшарили.
+
+    Показывается только на поверхности (ТРП или посадка), потому что смысл
+    строки — «сколько квадрата уже пройдено», а в космосе он отсутствует.
+    """
+    if site_store is None or not len(site_store):
+        return None
+    status = getattr(state, "status", None)
+    if status is None or status.supercruise or status.docked:
+        return None
+    if not status.has_lat_long:
+        return None
+    body_id = getattr(status, "body_id", None) or getattr(state, "current_body_id", None)
+    body_name = getattr(status, "body_name", None) or getattr(state, "current_body_name", None) or ""
+    site = site_store.ensure_from_status(state)
+    if site is None:
+        # известные участки этого тела — показываем, даже если цели нет
+        known = [item for item in site_store.by_body(body_id, body_name) if item.center]
+        site = known[0] if len(known) == 1 else None
+    if site is None:
+        return None
+    row = Row()
+    row.segments.append(Segment(t("hud.site"), "muted"))
+    row.segments.append(Segment(site.title, "ok"))
+    if site.center:
+        percent = sites.coverage_percent(site)
+        if percent is not None:
+            row.segments.append(Segment(t("hud.site_cover", pct=f"{percent:.1f}"), "text"))
+    else:
+        row.segments.append(Segment(t("hud.site_nocenter"), "warn"))
+    return row
+
+
 def _deposit_row(state: GameState, deposit_store) -> Row | None:
     """Где ставить бур: лучшая своя залежь на текущем теле и курс до неё.
 
@@ -685,6 +719,7 @@ def build_view(
     now: float | None = None,
     hint: str | None = None,
     deposit_store=None,
+    site_store=None,
 ) -> HudView:
     now = now or time.time()
     route_row, progress, dots, accent = _route_row(state, cfg)
@@ -701,6 +736,9 @@ def build_view(
         mining_row = _mining_row(state)
         if mining_row is not None:
             detail.append(mining_row)
+        site_row = _site_row(state, site_store)
+        if site_row is not None:
+            detail.append(site_row)
         deposit_row = _deposit_row(state, deposit_store)
         if deposit_row is not None:
             detail.append(deposit_row)

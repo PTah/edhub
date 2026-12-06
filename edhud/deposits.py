@@ -203,14 +203,11 @@ class DepositStore:
                 self._items[point.key()] = point
 
     def save(self) -> bool:
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            payload = {
-                "version": 1,
-                "deposits": [point.to_persist() for point in self._items.values()],
-            }
-            self.path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
-        except OSError:
+        payload = {
+            "version": 1,
+            "deposits": [point.to_persist() for point in self._items.values()],
+        }
+        if not config.write_json_atomic(self.path, payload):
             return False
         self._dirty = False
         return True

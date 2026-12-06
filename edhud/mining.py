@@ -110,33 +110,59 @@ def format_hotspots_tip(hotspots: dict[str, int] | None) -> str | None:
 # ---------------------------------------------------------------- планеты
 # Сырьё, которое копают на поверхности: имя → грейд (1 частое … 4 редкое).
 # Грейды по инженерке Elite; нужны, чтобы отделить «металлолом» от Rare.
+#
+# Эталон — семь линий обмена Material Trader, по семь элементов в грейде
+# (как в Raw Materials справочнике INARA и в `reference/mining/EliteMining`).
+# Раньше таблица была неполной И перепутанной по грейдам: Chromium, Manganese
+# и Zinc стоят в G1, а они G2; Cadmium, Niobium, Molybdenum, Tin и Tungsten —
+# G3, а не G2; Selenium и Tellurium — G4, а не G3. Не хватало Lead (G1),
+# Rhenium (G1) и Boron (G3), из-за чего они попадали в «без грейда».
 RAW_MATERIAL_GRADE: dict[str, int] = {
-    "Iron": 1,
-    "Nickel": 1,
-    "Sulphur": 1,
+    # G1 — очень частые
     "Carbon": 1,
+    "Iron": 1,
+    "Lead": 1,
+    "Nickel": 1,
     "Phosphorus": 1,
-    "Chromium": 1,
-    "Manganese": 1,
-    "Zinc": 1,
-    "Vanadium": 2,
-    "Germanium": 2,
-    "Cadmium": 2,
-    "Niobium": 2,
-    "Molybdenum": 2,
-    "Tin": 2,
-    "Tungsten": 2,
+    "Rhenium": 1,
+    "Sulphur": 1,
+    # G2 — частые
     "Arsenic": 2,
-    "Selenium": 3,
+    "Chromium": 2,
+    "Germanium": 2,
+    "Manganese": 2,
+    "Vanadium": 2,
+    "Zinc": 2,
+    "Zirconium": 2,
+    # G3 — обычные
+    "Boron": 3,
+    "Cadmium": 3,
     "Mercury": 3,
-    "Tellurium": 3,
-    "Zirconium": 3,
+    "Molybdenum": 3,
+    "Niobium": 3,
+    "Tin": 3,
+    "Tungsten": 3,
+    # G4 — редкие
     "Antimony": 4,
     "Polonium": 4,
     "Ruthenium": 4,
+    "Selenium": 4,
     "Technetium": 4,
+    "Tellurium": 4,
     "Yttrium": 4,
 }
+
+# Порядок обмена у Material Trader: семь линий по грейдам 1→4. Нужен, чтобы
+# матрица «минерал × элемент» показывала элементы в том же порядке, что игра.
+RAW_MATERIAL_LINES: tuple[tuple[str, ...], ...] = (
+    ("Carbon", "Vanadium", "Niobium", "Yttrium"),
+    ("Phosphorus", "Chromium", "Molybdenum", "Technetium"),
+    ("Sulphur", "Manganese", "Cadmium", "Ruthenium"),
+    ("Iron", "Zinc", "Tin", "Selenium"),
+    ("Nickel", "Germanium", "Tungsten", "Tellurium"),
+    ("Rhenium", "Arsenic", "Mercury", "Polonium"),
+    ("Lead", "Zirconium", "Boron", "Antimony"),
+)
 
 # Сигналы, которыми игра помечает «на этом теле есть что копать».
 SURFACE_SITE_SIGNALS = ("Planetary Mining Location", "Geological")
@@ -152,6 +178,43 @@ def material_grade(name: str | None) -> int:
         return int(direct)
     lower = {k.lower(): v for k, v in RAW_MATERIAL_GRADE.items()}
     return int(lower.get(str(name).lower()) or 0)
+
+
+def material_canonical(name: str | None) -> str:
+    """Имя сырья из журнала → наше написание: `$lead_name;` → `<Lead>`.
+
+    Журнал отдаёт `Name` в виде `$lead_name;` (или `lead`), а `Name_Localised`
+    — по языку игры. Ключи в таблицах английские, поэтому приводим к ним же.
+    """
+    text = str(name or "").strip()
+    if not text:
+        return ""
+    if text.startswith("$") and text.endswith(";"):
+        text = text[1:-1]
+    if text.lower().endswith("_name"):
+        text = text[: -len("_name")]
+    text = text.replace("_", " ").strip()
+    # игра пишет sulphur → sulfur в старых журналах и наоборот
+    if text.lower() == "sulfur":
+        text = "Sulphur"
+    direct = RAW_MATERIAL_GRADE.get(text)
+    if direct is not None:
+        return text
+    lower = {k.lower(): k for k in RAW_MATERIAL_GRADE}
+    return lower.get(text.lower(), text.title() if text.islower() else text)
+
+
+def raw_material_order() -> dict[str, tuple[int, int]]:
+    """Порядок обмена `имя → (линия, грейд)` — семь линий, грейд 1→4.
+
+    Матрица статистики показывает элементы в этом порядке: так же, как их
+    раскладывает Material Trader в игре.
+    """
+    order: dict[str, tuple[int, int]] = {}
+    for line, items in enumerate(RAW_MATERIAL_LINES):
+        for grade, name in enumerate(items, start=1):
+            order[name] = (line, grade)
+    return order
 
 
 def material_rows(

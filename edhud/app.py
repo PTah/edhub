@@ -41,6 +41,7 @@ from .belts import BeltStore
 from .carrier import CarrierFuelStore
 from .deposits import DepositStore
 from .hotspots import HotspotStore
+from .sites import SiteStore, TrackRecorder
 from .spanshdb import SpanshIndex
 from .stats import StatsStore
 from .store import SystemStore
@@ -134,6 +135,10 @@ class App:
         self.hotspot_store = HotspotStore()
         # залежи поверхности (Rhino): узнаём только после копки, зато с lat/lon
         self.deposit_store = DepositStore()
+        # участки планетарной добычи: центр/граница и пройденный трек ТРП
+        self.site_store = SiteStore()
+        self.track_recorder = TrackRecorder(self.site_store)
+        self._sites_saved_at = 0.0
         self.stats = StatsStore()
         self.spansh_index = SpanshIndex()
         self.prices = prices.MarketIndex()
@@ -390,6 +395,8 @@ class App:
             # тонны с поверхности (MiningRefined + lat/lon) — в базу залежей
             if self.deposit_store.absorb(self.state):
                 self.deposit_store.save_if_dirty()
+            # трек ТРП по участку: только на поверхности, только в ТРП
+            self._track_survey()
             # остаток трития носителя переживает перезапуск (carrier.json)
             self.carrier_fuel.remember(self.state.carrier)
             # сначала дотягиваем прыжок по DepartureTime — потом звуки видят новый state
@@ -422,6 +429,7 @@ class App:
                 expanded=self.expanded,
                 hint=self.hint(),
                 deposit_store=self.deposit_store,
+                site_store=self.site_store,
             )
             if self._voice_alert and not view.alert:
                 view.alert = self._voice_alert
@@ -769,6 +777,46 @@ class App:
         if changed:
             self.store.save(self.state.system)
 
+    def _track_survey(self) -> None:
+        """Записать точку трека ТРП в участок, если командир действительно едет.
+
+        Требования те же, что у игры для записи трека: ТРП, поверхность
+        (есть широта/долгота), не открыто меню (`GuiFocus`), не прыжок.
+        Участок берётся по цели PML из `Status.json`; если цели нет —
+        единственный известный участок этого тела с записанным центром.
+        """
+        state = self.state
+        status = state.status
+        store = self.site_store
+        store.current_body_id = status.body_id or state.current_body_id
+        if not status.srv or not status.has_lat_long or status.supercruise or status.docked:
+            if self.track_recorder.recording:
+                self.track_recorder.stop()
+                self._save_sites(force=True)
+            return
+        if status.gui_focus:
+            return
+        site = store.ensure_from_status(state)
+        if site is None or not site.center:
+            if self.track_recorder.recording:
+                self.track_recorder.gap()
+            return
+        if not self.track_recorder.start(site):
+            return
+        radius = float(status.planet_radius or 0.0) or float(site.center.get("radius") or 0.0)
+        if self.track_recorder.feed(float(status.lat), float(status.lon), radius):
+            self._save_sites()
+
+    def _save_sites(self, *, force: bool = False) -> None:
+        """Сохранять трек не чаще раза в `SAVE_INTERVAL`, иначе — по требованию."""
+        now = time.time()
+        if not self.site_store.dirty:
+            return
+        if not force and now - self._sites_saved_at < SAVE_INTERVAL:
+            return
+        if self.site_store.save():
+            self._sites_saved_at = now
+
     def autosave(self) -> None:
         if self.watcher is not None and self.watcher.catchup_pending:
             return
@@ -824,6 +872,7 @@ class App:
             belt_store=self.belt_store,
             hotspot_store=self.hotspot_store,
             deposit_store=self.deposit_store,
+            site_store=self.site_store,
             spansh_index=self.spansh_index if self.cfg.spansh_db else None,
             price_index=self.prices,
             system_store=self.store,

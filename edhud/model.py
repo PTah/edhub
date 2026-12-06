@@ -20,7 +20,7 @@ from typing import Any
 
 from .i18n import t
 
-from . import codex, galaxy, syspos
+from . import codex, galaxy, miningstats, syspos
 from .carrier import CARRIER_JUMP_COOLDOWN_SEC, jump_tritium_cost, space_usage_used
 from .mining import format_hotspots, format_hotspots_tip  # noqa: F401 — re-export
 from .mining import ring_density as mining_ring_density
@@ -114,6 +114,32 @@ def _apply_signal_counts(body: Body, signals: list, merge_bio: bool = False) -> 
 def is_belt_body(name: str | None) -> bool:
     """Belt Cluster / астероидное поле по имени тела."""
     return "belt cluster" in (name or "").lower()
+
+
+# `$PlanetaryMiningLocation_Name;:#index=7;` — номер точки добычи на теле.
+# Игра пишет её в `Destination.Name` в `Status.json`, когда командир выбрал
+# точку в SAA/карте планеты. Другого источника номера нет.
+_PML_INDEX_RE = re.compile(r"planetarymininglocation[^;#]*;(?:[^#]*#)?index=(\d+)", re.IGNORECASE)
+_PML_NAME_RE = re.compile(r"planetarymininglocation", re.IGNORECASE)
+
+
+def pml_index(name: str | None) -> str | None:
+    """Номер точки планетарной добычи из `Destination.Name`; None — не точка.
+
+    Возвращает строку: номер в игре — это идентификатор, а не количество,
+    и ведущий ноль в нём может быть значимым при сверке.
+    """
+    text = str(name or "")
+    if not text or not _PML_NAME_RE.search(text):
+        return None
+    match = _PML_INDEX_RE.search(text)
+    return match.group(1) if match else None
+
+
+def is_pml_target(name: str | None) -> bool:
+    """Цель — точка планетарной добычи (Rhino), а не станция/тело/карриер."""
+    return bool(_PML_NAME_RE.search(str(name or "")))
+
 
 
 def is_ring_body(name: str | None) -> bool:
@@ -926,6 +952,10 @@ class Status:
     destination_name: str | None = None
     destination_body: int | None = None
     destination_system: int | None = None
+    # номер точки планетарной добычи (Rhino) из Destination.Name:
+    # `$PlanetaryMiningLocation_Name;:#index=7;`. Игра больше нигде не отдаёт,
+    # к какой именно из точек на теле ведёт цель, — только здесь.
+    destination_pml_index: str | None = None
     balance: int | None = None
     gui_focus: int = 0
     legal_state: str | None = None
@@ -957,10 +987,12 @@ class Status:
             self.destination_body = int(body) if isinstance(body, int) else None
             system = dest.get("System")
             self.destination_system = int(system) if isinstance(system, int) else None
+            self.destination_pml_index = pml_index(dest.get("Name"))
         else:
             self.destination_name = None
             self.destination_body = None
             self.destination_system = None
+            self.destination_pml_index = None
         self.balance = data.get("Balance")
         self.gui_focus = int(data.get("GuiFocus") or 0)
         self.legal_state = data.get("LegalState")
@@ -1213,6 +1245,12 @@ class GameState:
         self.last_event_ts = time.time()
         if name.startswith("Scan") or name in ("LoadGame", "Location", "FSDJump"):
             self.game_running = True
+        # Границы сеанса Rhino для статистики «минерал × элемент»: элемент из
+        # `MaterialCollected` не содержит ссылки на залежь, поэтому привязывать
+        # его к `MiningRefined` можно только внутри одного сеанса копки.
+        # Границы — те же, что переходы, после которых связь заведомо рвётся.
+        if name in miningstats.MINING_SESSION_BREAKS:
+            self.mining.boundary(name)
         if handler is not None:
             handler(event)
 
@@ -1323,6 +1361,14 @@ class GameState:
 
     def _on_miningrefined(self, e: dict) -> None:
         self.mining.apply(dict(e, event="MiningRefined"), surface=self._surface_mining_context())
+
+    def _on_materialcollected(self, e: dict) -> None:
+        """Сырьё со дна: по нему строится матрица «минерал × элемент».
+
+        Обработчика не было вовсе — события приходили и терялись, поэтому
+        статистика по элементам никогда бы не заполнилась.
+        """
+        self.mining.apply(dict(e, event="MaterialCollected"))
 
     def _surface_mining_context(self) -> dict | None:
         """Координаты для залежи Rhino/SRV: только на поверхности с lat/lon."""
