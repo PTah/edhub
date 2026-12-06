@@ -230,6 +230,12 @@ def grip_for(hwnd: int, base: int = RESIZE_GRIP) -> int:
         return base
 
 
+# Живые WndProc-объекты: ctypes-колбэк обязан существовать, пока его знает
+# Windows. Без этой ссылки Python освобождал функцию, и окно падало на первом
+# же сообщении (приложение закрывалось сразу после запуска).
+_PROCS: dict[int, object] = {}
+
+
 def enable_resize_edges(hwnd: int, grip: int | None = None, *, resizable: bool = True) -> bool:
     """Расширить зону изменения размера окна до краёв клиентской области.
 
@@ -268,12 +274,18 @@ def enable_resize_edges(hwnd: int, grip: int | None = None, *, resizable: bool =
         ]
         user32.CallWindowProcW.restype = ctypes.c_long
 
+        proc = _proc_for(hwnd)
         old = user32.SetWindowLongPtrW(
-            ctypes.c_void_p(hwnd), GWL_WNDPROC, ctypes.cast(_proc_for(hwnd), ctypes.c_void_p)
+            ctypes.c_void_p(hwnd), GWL_WNDPROC, ctypes.cast(proc, ctypes.c_void_p)
         )
+        if not old:
+            return False
+        # держим объект живым: иначе ctypes-колбэк освободится и окно упадёт
+        _PROCS[hwnd] = proc
         _subclasses[hwnd] = (old, width)
         return True
     except Exception:
+        _PROCS.pop(hwnd, None)
         return False
 
 

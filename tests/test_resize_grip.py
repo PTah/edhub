@@ -119,6 +119,29 @@ class ResizeGripTests(unittest.TestCase):
             self.assertTrue(winapi.enable_resize_edges(self.hwnd, grip=6))
         self.assertIn(self.hwnd, winapi._subclasses)
 
+    def test_callback_survives_garbage_collection(self) -> None:
+        """Регресс: приложение закрывалось сразу после запуска.
+
+        ctypes-колбэк WndProc не сохранялся в Python-ссылке. Сборщик мусора
+        освобождал функцию, Windows вызывала освобождённую память — окно
+        падало, и EDHUD «мгновенно закрывался». Держим ссылку в _PROCS.
+        """
+        import gc
+
+        self.assertTrue(winapi.enable_resize_edges(self.hwnd, grip=10))
+        self.assertIn(self.hwnd, winapi._PROCS, "ссылка на WndProc не сохранена")
+        for _ in range(30):
+            gc.collect()
+            self.root.geometry(f"600x{400 + _ % 3}+300+300")
+            self.root.update()
+        self.assertTrue(self.root.winfo_exists(), "окно исчезло после сборки мусора")
+        rect = _window_rect(self.hwnd)
+        self.assertEqual(
+            _nchittest(self.hwnd, rect.left + 4, rect.top + 100),
+            winapi.HTLEFT,
+            "после GC перехват края перестал работать",
+        )
+
 
 @unittest.skipUnless(sys.platform == "win32", "WinAPI только на Windows")
 class SummaryWindowResizeTests(unittest.TestCase):
