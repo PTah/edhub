@@ -1,35 +1,37 @@
 # Created by nc.ai 1.2.15 on Papasha 2026-12-06
-"""Тесты не должны показывать окна на экране.
+"""Окна тестов не должны появляться на экране. Точка. Без исключений.
 
 Проблема: `tk.Tk()` и `tk.Toplevel()` (MainWindow, панель био, настройки)
 создают настоящие окна. `withdraw()` на корне не мешает `Toplevel` всплыть
-поверх игры, а прогон набора создаёт десятки окон — они мешают работать.
+поверх игры, а прогон набора создаёт десятки окон — они мешают работать и
+забирают фокус.
 
-Решение: любое созданное окно сразу делаем **полностью прозрачным** и не
-topmost. Окно остаётся mapped, поэтому тесты геометрии и `update_idletasks`
-работают как раньше, но на экране его не видно и фокус оно не забирает.
-Корень `Tk()` дополнительно уводим в `withdraw()`: он тестам не нужен как
-видимое окно, а `Toplevel` от этого не страдает.
+Решение: любое созданное окно сразу делается **полностью прозрачным**
+(`-alpha 0.0`) и не topmost. Окно остаётся mapped, поэтому геометрия,
+`update_idletasks` и отрисовка работают как в жизни, но на экране его нет и
+фокус оно не забирает. Корень `Tk()` вдобавок уводим в `withdraw()`.
+
+Раньше здесь был обходной флаг `EDHUD_TEST_SHOW_WINDOWS=1`, который окна
+показывал. Он удалён: показ окна во время прогона — это вмешательство в
+чужую работу (окно всплывает поверх игры, крадёт фокус, его можно случайно
+закрыть). Если нужно УВИДЕТЬ окно, снимайте его без показа на экране:
+
+    python tools/snapshot_window.py out.png --tab bodies --font 12
+
+Скрипт берёт содержимое через `PrintWindow`, окно при этом прозрачное.
 
 Вызывается из `tests/__init__.py` и `tests/conftest.py`, то есть при любом
 способе запуска: `unittest discover`, `pytest`, `python -m unittest`.
-
-`EDHUD_TEST_SHOW_WINDOWS=1` отключает прятание — если окно действительно надо
-посмотреть глазами.
 """
 from __future__ import annotations
 
-import os
 import tkinter
 
-_SHOW = os.environ.get("EDHUD_TEST_SHOW_WINDOWS") == "1"
 _applied = False
 
 
 def _transparent(win) -> None:  # type: ignore[no-untyped-def]
-    """Сделать окно невидимым, но живым (mapped) для тестов геометрии."""
-    if _SHOW:
-        return
+    """Сделать окно невидимым, но живым (mapped) для раскладки и отрисовки."""
     try:
         win.attributes("-alpha", 0.0)
     except tkinter.TclError:
@@ -46,8 +48,6 @@ def hide_test_windows() -> None:
     if _applied:
         return
     _applied = True
-    if _SHOW:
-        return
 
     orig_tk_init = tkinter.Tk.__init__
     orig_toplevel_init = tkinter.Toplevel.__init__

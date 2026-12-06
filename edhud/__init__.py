@@ -14,7 +14,7 @@
     биологии, ценность проб.
 """
 
-__version__ = "1.15.9"
+__version__ = "1.15.10"
 __all__ = [
     "config",
     "journal",
@@ -39,4 +39,5 @@ __all__ = [
     "alerts",
     "mainwindow",
 ]
+
 

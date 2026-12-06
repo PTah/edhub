@@ -68,7 +68,8 @@ tkinter.Tk.__init__ = _retrying_init  # type: ignore[method-assign]
 # Прятание окон вынесено в библиотеку (`edhud.testing.hide_test_windows`),
 # чтобы работало и под pytest, и под `python -m unittest` — раньше патч жил
 # только здесь и при прогоне unittest десятки окон лезли на экран.
-# `EDHUD_TEST_SHOW_WINDOWS=1` отключает прятание.
+# Отключить прятание нельзя: показ окна во время прогона мешает работе за ПК.
+# Нужно посмотреть окно — `python tools/snapshot_window.py out.png`.
 from edhud.testing import hide_test_windows  # noqa: E402
 
 hide_test_windows()
