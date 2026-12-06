@@ -251,6 +251,9 @@ class Config:
     mining_columns: dict[str, int] = field(default_factory=dict)
     carrier_columns: dict[str, int] = field(default_factory=dict)
     colors: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_COLORS))
+    # служебное: конфиг прочитан с диска (значит, приложение вправе его сохранять).
+    # Не сериализуется в файл — см. to_dict().
+    from_disk: bool = field(default=False, compare=False)
 
     # ---------------------------------------------------------------- пути
     def resolved_journal_dir(self) -> Path | None:
@@ -261,7 +264,10 @@ class Config:
 
     # ---------------------------------------------------------------- IO
     def to_dict(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        # служебный флаг не пишем в файл: он нужен только на время работы
+        data.pop("from_disk", None)
+        return data
 
     def merged(self, data: dict) -> "Config":
         known = {f.name for f in fields(self)}
@@ -291,6 +297,15 @@ class Config:
     def save(self, path: Path | None = None) -> Path:
         path = path or config_path()
         path.parent.mkdir(parents=True, exist_ok=True)
+        # Перед перезаписью держим копию: настройки (ключи EDSM/INARA, раскладка,
+        # тема) восстановить иначе нельзя. Ровно этой страховки не хватило,
+        # когда тесты записали дефолты поверх рабочего config.json.
+        try:
+            if path.is_file() and path.stat().st_size > 0:
+                backup = path.with_suffix(path.suffix + ".bak")
+                backup.write_bytes(path.read_bytes())
+        except OSError:
+            pass
         path.write_text(json.dumps(self.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
         return path
 
@@ -304,6 +319,8 @@ class Config:
             return cfg
         if isinstance(data, dict):
             cfg.merged(data)
+            # признак «настройки пришли с диска»: такой конфиг можно сохранять
+            cfg.from_disk = True
         return cfg
 
     # ---------------------------------------------------------------- цвета

@@ -111,6 +111,9 @@ class App:
         demo_speed: float | None = None,
     ) -> None:
         self.cfg = cfg
+        # Конфиг, загруженный из настоящего config.json, приложение сохраняет при
+        # выходе. Тестовый App с Config() не должен трогать настройки пользователя.
+        self.owns_config = bool(getattr(cfg, "from_disk", False))
         apply_config_language(cfg.language)
         self.ui = ui
         self.expanded = cfg.expanded if expanded is None else expanded
@@ -1498,10 +1501,14 @@ class App:
             self.store.save(self.state.system)
         # последний снимок статистики сессии
         self.stats.note(self.watcher.current_file if self.watcher else None, self.state, save_interval=0)
-        try:
-            self.cfg.save()
-        except OSError:
-            pass
+        # Настройки сохраняем ТОЛЬКО если приложение владеет конфигом.
+        # Раньше тесты (App(...) + shutdown()) писали дефолты в настоящий
+        # %LOCALAPPDATA%\EliteDangerousHUD\config.json и стирали настройки.
+        if getattr(self, "owns_config", True):
+            try:
+                self.cfg.save()
+            except OSError:
+                pass
 
 
 def dump(journal_dir: str | Path) -> list[str]:

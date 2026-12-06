@@ -133,22 +133,38 @@ class IndependentPaintingTests(unittest.TestCase):
     """Ошибка HUD не должна лишать окно обновления — и наоборот."""
 
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
+        from unittest import mock
+
+        from edhud import stats as stats_mod
+        from edhud import store as store_mod
         from edhud.app import App
         from edhud.config import Config
 
+        self._tmp = tempfile.TemporaryDirectory()
+        self._tmpdir = Path(self._tmp.name)
         cfg = Config()
         cfg.allow_network = False
         cfg.remote_enabled = False
         cfg.eddn_enabled = False
         cfg.nebulae_enabled = False
-        self.app = App(cfg, ui="overlay", journal_dir=Path(self._tmp.name))
+        # никаких записей в настоящие настройки/статистику пользователя
+        self._patches = [
+            mock.patch.object(Config, "save", lambda self, path=None: path or Path(self._tmpdir) / "config.json"),
+            mock.patch.object(store_mod.SystemStore, "save", lambda self, system: None),
+            mock.patch.object(stats_mod.StatsStore, "note", lambda self, *a, **k: None),
+            mock.patch("edhud.config.app_dir", lambda: Path(self._tmpdir)),
+        ]
+        for patch in self._patches:
+            patch.start()
+        self.app = App(cfg, ui="overlay", journal_dir=self._tmpdir)
 
     def tearDown(self) -> None:
         try:
             self.app.shutdown()
         except Exception:
             pass
+        for patch in reversed(self._patches):
+            patch.stop()
         self._tmp.cleanup()
 
     def test_overlay_failure_does_not_stop_window(self) -> None:
