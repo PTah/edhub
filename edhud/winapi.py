@@ -33,6 +33,7 @@ QUNS_APP = 7
 
 GWL_STYLE = -16
 GWL_EXSTYLE = -20
+GWL_WNDPROC = -4
 WS_CAPTION = 0x00C00000
 WS_EX_LAYERED = 0x00080000
 WS_EX_TRANSPARENT = 0x00000020
@@ -155,6 +156,150 @@ def detach_owner(hwnd: int) -> bool:
         return True
     except Exception:
         return False
+
+
+# --- широкая зона изменения размера -----------------------------------------
+# Windows отдаёт курсор ресайза только в пределах системной рамки: у окна без
+# толстой рамки это 1–2 px, и попасть по ним мышью почти невозможно (курсор
+# приходится ловить самым кончиком стрелки). Перехватываем WM_NCHITTEST и
+# расширяем край до RESIZE_GRIP пикселей внутрь клиентской области.
+WM_NCHITTEST = 0x0084
+HTCLIENT = 1
+HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT = 10, 11, 12, 13, 14
+HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT = 15, 16, 17
+# Сколько пикселей от края считаются зоной ресайза. Системная рамка Windows
+# даёт ~7 px при 100 %, но она визуально тонкая и на 150 % масштабе попасть
+# в неё мышью тяжело; берём заметно больше.
+RESIZE_GRIP = 10
+
+_WNDPROC = ctypes.WINFUNCTYPE(
+    ctypes.c_long, ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p
+) if IS_WINDOWS else None
+
+_subclasses: dict[int, tuple] = {}
+_GRIP_RESIZABLE: dict[int, bool] = {}
+
+
+def _hit_test(hwnd: int, lparam: int, grip: int) -> int:
+    """Код HT* по координатам курсора: расширенная рамка + углы."""
+    if not _GRIP_RESIZABLE.get(hwnd, True):
+        return 0
+    user32 = _user32()
+    # координаты экрана упакованы в lparam как два знаковых 16-битных числа
+    x = ctypes.c_short(lparam & 0xFFFF).value
+    y = ctypes.c_short((lparam >> 16) & 0xFFFF).value
+    rect = _RECT()
+    if not user32.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(rect)):
+        return 0
+    left = x - rect.left <= grip
+    right = rect.right - x <= grip
+    top = y - rect.top <= grip
+    bottom = rect.bottom - y <= grip
+    if top and left:
+        return HTTOPLEFT
+    if top and right:
+        return HTTOPRIGHT
+    if bottom and left:
+        return HTBOTTOMLEFT
+    if bottom and right:
+        return HTBOTTOMRIGHT
+    if left:
+        return HTLEFT
+    if right:
+        return HTRIGHT
+    if top:
+        return HTTOP
+    if bottom:
+        return HTBOTTOM
+    return 0
+
+
+def grip_for(hwnd: int, base: int = RESIZE_GRIP) -> int:
+    """Ширина зоны ресайза в физических пикселях с учётом DPI монитора."""
+    if not IS_WINDOWS:
+        return base
+    try:
+        user32 = _user32()
+        user32.GetDpiForWindow.argtypes = [ctypes.c_void_p]
+        user32.GetDpiForWindow.restype = ctypes.c_uint
+        dpi = int(user32.GetDpiForWindow(ctypes.c_void_p(hwnd)) or 96)
+        if dpi <= 0:
+            dpi = 96
+        return max(base, round(base * dpi / 96))
+    except Exception:
+        return base
+
+
+def enable_resize_edges(hwnd: int, grip: int | None = None, *, resizable: bool = True) -> bool:
+    """Расширить зону изменения размера окна до краёв клиентской области.
+
+    Окно остаётся обычным (с заголовком и системной анимацией), но курсор
+    ресайза возникает за ``grip`` физических пикселей до края — попасть мышью
+    легко даже по тонкой внутренней линии рамки.
+
+    ``grip=None`` — взять RESIZE_GRIP с поправкой на DPI монитора.
+    Повторный вызов безопасен: подкласс ставится один раз на hwnd.
+    """
+    if not IS_WINDOWS or not hwnd or _WNDPROC is None:
+        return False
+    _GRIP_RESIZABLE[hwnd] = bool(resizable)
+    width = grip_for(hwnd) if grip is None else max(1, int(grip))
+    if hwnd in _subclasses:
+        old, _prev = _subclasses[hwnd]
+        _subclasses[hwnd] = (old, width)
+        return True
+    try:
+        user32 = _user32()
+        user32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(_RECT)]
+        user32.GetWindowRect.restype = ctypes.c_int
+        user32.DefWindowProcW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_uint,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+        ]
+        user32.DefWindowProcW.restype = ctypes.c_long
+        user32.CallWindowProcW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_uint,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+        ]
+        user32.CallWindowProcW.restype = ctypes.c_long
+
+        old = user32.SetWindowLongPtrW(
+            ctypes.c_void_p(hwnd), GWL_WNDPROC, ctypes.cast(_proc_for(hwnd), ctypes.c_void_p)
+        )
+        _subclasses[hwnd] = (old, width)
+        return True
+    except Exception:
+        return False
+
+
+def _proc_for(hwnd: int):
+    """WndProc для конкретного окна (Tk держит свой — вызываем его через CallWindowProc)."""
+    grip = RESIZE_GRIP
+
+    def proc(window, message, wparam, lparam):
+        if message == WM_NCHITTEST:
+            code = _hit_test(hwnd, lparam, _subclasses.get(hwnd, (0, grip))[1])
+            if code:
+                return code
+        old = _subclasses.get(hwnd, (0,))[0]
+        user32 = _user32()
+        if old:
+            return user32.CallWindowProcW(
+                ctypes.c_void_p(old), ctypes.c_void_p(window), message, wparam, lparam
+            )
+        return user32.DefWindowProcW(ctypes.c_void_p(window), message, wparam, lparam)
+
+    return _WNDPROC(proc)
+
+
+def disable_resize_edges(hwnd: int) -> None:
+    """Вернуть стандартное поведение (например, окно развернули на весь экран)."""
+    _GRIP_RESIZABLE[hwnd] = False
 
 
 def apply_overlay_styles(hwnd: int, click_through: bool, topmost: bool = True) -> bool:

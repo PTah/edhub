@@ -908,7 +908,12 @@ class MainWindow:
         """После первой отрисовки: починить рамку и разрешить запись геометрии."""
         try:
             self.win.update_idletasks()
-            winapi.detach_owner(winapi.hwnd_of(self.win))
+            hwnd = winapi.hwnd_of(self.win)
+            winapi.detach_owner(hwnd)
+            # Windows даёт курсор ресайза только в пределах системной рамки
+            # (1–2 px у окна без толстой рамки) — ловить такой край мышью
+            # почти невозможно. Расширяем зону до 6 px внутрь клиентской части.
+            winapi.enable_resize_edges(hwnd)
         except Exception:
             pass
         self._layout_ready = True
@@ -916,8 +921,17 @@ class MainWindow:
     def _on_window_configure(self, event) -> None:
         if not self._layout_ready or event.widget is not self.win:
             return
-        if self.win.state() != "normal":
+        state = self.win.state()
+        if state != "normal":
             return
+        # развёрнутое окно растягивать некуда: не перехватываем края, иначе
+        # курсор ресайза появляется там, где тянуть нечего
+        try:
+            winapi.enable_resize_edges(
+                winapi.hwnd_of(self.win), resizable=state == "normal"
+            )
+        except Exception:
+            pass
         geometry = self.win.geometry()
         if self.cfg is not None and getattr(self.cfg, "main_geometry", None) != geometry:
             self.cfg.main_geometry = geometry
