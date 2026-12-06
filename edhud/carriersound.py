@@ -141,24 +141,32 @@ def _play_file(path: Path) -> None:
 
 
 class CarrierSounds(threading.Thread):
-    """Очередь звуков в фоне: журнал не должен ждать окончания сэмпла."""
+    """Очередь звуков в фоне: журнал не должен ждать окончания сэмпла.
+
+    ВАЖНО: имена атрибутов не должны совпадать с внутренними полями
+    `threading.Thread`. Раньше здесь были `self._started: bool` и
+    `self._stop: Event`, и они перекрывали служебные `Thread._started()` и
+    `Thread._stop()`: `start()` падал с `'bool' object has no attribute
+    '_stop'`, исключение вылетало из `tick()` и обрывало кадр — верхний
+    оверлей перестал обновляться. Поэтому префикс `_sound_`.
+    """
 
     def __init__(self) -> None:
         super().__init__(name="edhud-carrier-sounds", daemon=True)
         self._queue: list[tuple[str, str | None]] = []
         self._lock = threading.Lock()
         self._wake = threading.Event()
-        self._stop = threading.Event()
-        self._started = False
+        self._sound_quit = threading.Event()
+        self._sound_running = False
 
     def start(self) -> None:  # type: ignore[override]
-        if self._started:
+        if self._sound_running:
             return
-        self._started = True
+        self._sound_running = True
         super().start()
 
     def stop(self) -> None:
-        self._stop.set()
+        self._sound_quit.set()
         self._wake.set()
 
     def play(self, key: str, custom: str | None = None) -> None:
@@ -171,12 +179,12 @@ class CarrierSounds(threading.Thread):
                 return
             del self._queue[:-3]  # держим не больше 4 в очереди
             self._queue.append((key, custom))
-        if not self._started:
+        if not self._sound_running:
             self.start()
         self._wake.set()
 
     def _worker(self) -> None:
-        while not self._stop.is_set():
+        while not self._sound_quit.is_set():
             self._wake.wait(0.5)
             self._wake.clear()
             while True:

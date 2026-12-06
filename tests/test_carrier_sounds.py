@@ -155,6 +155,55 @@ class CarrierEventTests(unittest.TestCase):
         self.assertEqual(tracker.poll(carrier, now=1000.0), [])
 
 
+class SoundThreadTests(unittest.TestCase):
+    """Поток звуков не должен ломаться о внутренние поля threading.Thread."""
+
+    def test_does_not_shadow_thread_internals(self) -> None:
+        """`_started`/`_stop` в Thread — служебные: свои поля зовём иначе."""
+        import threading
+
+        from edhud import carriersound
+
+        sounds = carriersound.CarrierSounds()
+        # своё состояние — под отдельными именами
+        self.assertTrue(isinstance(sounds._sound_quit, threading.Event))
+        self.assertIsInstance(sounds._sound_running, bool)
+        # служебные члены Thread остались нетронутыми типами
+        self.assertTrue(callable(sounds._stop))
+        self.assertIsInstance(sounds._started, threading.Event)
+        # и поток реально запускается без AttributeError
+        sounds.start()
+        try:
+            self.assertTrue(sounds.is_alive() or sounds._sound_running)
+        finally:
+            sounds.stop()
+            sounds.join(timeout=2.0)
+
+    def test_play_starts_thread_and_drains_queue(self) -> None:
+        """Регресс: `start()` падал с AttributeError и обрывал кадр приложения."""
+        import time
+        from unittest import mock
+
+        from edhud import carriersound
+
+        played: list[str] = []
+        sounds = carriersound.CarrierSounds()
+        with mock.patch.object(
+            carriersound, "_play_file", side_effect=lambda path: played.append(path.name)
+        ):
+            try:
+                sounds.play(carriersound.PREPARE)
+                sounds.play(carriersound.ARRIVE)
+                deadline = time.time() + 3.0
+                while len(played) < 2 and time.time() < deadline:
+                    time.sleep(0.05)
+            finally:
+                sounds.stop()
+                sounds.join(timeout=2.0)
+        self.assertEqual(played[:2], ["carrier_prepare.wav", "carrier_arrive.wav"])
+        self.assertFalse(sounds.is_alive(), "поток звуков не завершился после stop()")
+
+
 class SoundResolveTests(unittest.TestCase):
     def test_builtin_files_exist(self) -> None:
         for key in carriersound.ALL_SOUNDS:

@@ -401,7 +401,11 @@ class App:
             self.autosave()
             if self.overlay is not None:
                 view = hudmodel.build_view(
-                    state, cfg, expanded=self.expanded, hint=self.hint(), deposit_store=self.deposit_store
+                    self.state,
+                    self.cfg,
+                    expanded=self.expanded,
+                    hint=self.hint(),
+                    deposit_store=self.deposit_store,
                 )
                 if self._voice_alert and not view.alert:
                     view.alert = self._voice_alert

@@ -738,8 +738,10 @@ class BioLine:
 
     @property
     def text(self) -> str:
-        head = "".join(segment.text for segment in self.segments)
-        tail = "".join(segment.text for segment in self.tail)
+        # str() обязателен: журнал иногда отдаёт числовые значения, и join падал
+        # с TypeError прямо в кадре приложения (оверлей маршрута/био замирал)
+        head = "".join(str(segment.text) for segment in self.segments)
+        tail = "".join(str(segment.text) for segment in self.tail)
         # хвост (цена) в текстовом виде отделяем от имени: в оверлее он
         # выравнивается по правому краю, а в TUI/логах иначе слипается
         return f"{head}  {tail}" if tail else head

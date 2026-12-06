@@ -136,7 +136,7 @@ class BioPanel:
         self._mapped = True
         try:
             self.win.attributes("-topmost", True)
-        except tk.TclError:
+        except self.tk.TclError:
             pass
         self.apply_click_through(bool(self.cfg.click_through))
 
