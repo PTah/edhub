@@ -424,6 +424,46 @@ def _mining_row(state: GameState) -> Row | None:
     return row
 
 
+def _deposit_row(state: GameState, deposit_store) -> Row | None:
+    """Где ставить бур: лучшая своя залежь на текущем теле и курс до неё.
+
+    Работает только на поверхности SRV/корабля — в космосе курс по lat/lon
+    смысла не имеет, поэтому строки просто нет.
+    """
+    if deposit_store is None or not len(deposit_store):
+        return None
+    status = getattr(state, "status", None)
+    if status is None or status.lat is None or status.lon is None or status.supercruise or status.docked:
+        return None
+    body_id = getattr(status, "body_id", None) or getattr(state, "current_body_id", None)
+    body_name = getattr(status, "body_name", None) or getattr(state, "current_body_name", None) or ""
+    if body_id is None and not body_name:
+        return None
+    hit = deposit_store.best(
+        body_id=body_id,
+        body=body_name,
+        lat=float(status.lat),
+        lon=float(status.lon),
+        radius_m=float(status.planet_radius or 0.0) or None,
+    )
+    if hit is None or hit.point is None:
+        return None
+    point = hit.point
+    row = Row()
+    row.segments.append(Segment(t("hud.deposits"), "muted"))
+    row.segments.append(Segment(t("hud.deposit_best", resource=point.resource, tons=point.tons), "ok"))
+    if hit.distance_m is not None and hit.bearing is not None:
+        row.segments.append(
+            Segment(
+                t("hud.deposit_guide", bearing=f"{hit.bearing:.0f}", dist=_meters(hit.distance_m)),
+                "accent",
+            )
+        )
+    elif hit.distance_m is not None:
+        row.segments.append(Segment(f"  {_meters(hit.distance_m)}", "accent"))
+    return row
+
+
 def _detail_rows(state: GameState, cfg, now: float) -> list[Row]:
     rows: list[Row] = []
     body = state.hud_focus_body()
@@ -644,6 +684,7 @@ def build_view(
     expanded: bool | None = None,
     now: float | None = None,
     hint: str | None = None,
+    deposit_store=None,
 ) -> HudView:
     now = now or time.time()
     route_row, progress, dots, accent = _route_row(state, cfg)
@@ -660,6 +701,9 @@ def build_view(
         mining_row = _mining_row(state)
         if mining_row is not None:
             detail.append(mining_row)
+        deposit_row = _deposit_row(state, deposit_store)
+        if deposit_row is not None:
+            detail.append(deposit_row)
         if expanded:
             detail.extend(_detail_rows(state, cfg, now))
     alert = None

@@ -33,6 +33,7 @@ COLUMNS: tuple[tuple[str, str, int, str], ...] = (
     ("ls", "col.dist", 80, "e"),
     ("minerals", "col.minerals", 200, "w"),
     ("density", "col.density", 80, "e"),
+    ("deposits", "col.deposits", 150, "w"),
     ("price", "col.price", 110, "e"),
 )
 
@@ -60,6 +61,10 @@ class MiningRow:
     pml_count: int = 0  # Planetary Mining Location (Rhino)
     kind: str = ""  # pml | geo | ring
     origin: str = "here"  # here | db | spansh
+    # свои залежи этого тела из deposits.json: «Aluminium ×12 · 1.4 т/мин»
+    deposits: str = ""
+    deposit_points: int = 0
+    deposit_rate: float = 0.0
 
     def sort_key(self, column: str):
         if column == "share":
@@ -70,6 +75,8 @@ class MiningRow:
             return self.distance_ls if self.distance_ls is not None else 9e9
         if column == "density":
             return self.density if self.density is not None else -1.0
+        if column == "deposits":
+            return (self.deposit_rate, self.deposit_points)
         if column == "price":
             return self.price
         return str(self.cells()[COLUMNS_INDEX.get(column, 1)]).lower()
@@ -95,6 +102,7 @@ class MiningRow:
             ls,
             self.rings or "—",
             f"{self.density:.2f}" if self.density else "—",
+            self.deposits or "—",
             price,
         )
 
@@ -166,6 +174,70 @@ def _sites_label(count: int, reserve: str | None = None) -> str:
     return f"{label} · {reserve}" if reserve else label
 
 
+def _top_point(points, price_index=None):
+    """Самая выгодная залежь: больше денег в минуту, затем тонн."""
+    rows = list(points or [])
+    if not rows:
+        return None
+    return max(rows, key=lambda point: (point.cr_per_min(price_index), int(point.tons), -point.lat))
+
+
+def deposits_label(points, price_index=None, limit: int = 2) -> tuple[str, int]:
+    """«Aluminium ×12 · 1.4 т/мин» по своим залежам тела: подпись и число точек.
+
+    Пустой список — пустая подпись (колонка покажет «—»).
+    """
+    rows = list(points or [])
+    if not rows:
+        return "", 0
+    ranked = sorted(rows, key=lambda point: (-point.cr_per_min(price_index), -point.tons))
+    chunks: list[str] = []
+    for point in ranked[: max(1, int(limit))]:
+        rate = point.tons_per_min()
+        if rate > 0:
+            chunks.append(
+                t(
+                    "mining.deposits_route_short",
+                    resource=point.resource,
+                    tons=point.tons,
+                    rate=t("mining.deposits_rate", rate=f"{rate:.1f} {t('mining.unit_tpm')}"),
+                )
+            )
+        else:
+            chunks.append(f"{point.resource} ×{point.tons}")
+    more = len(ranked) - max(1, int(limit))
+    if more > 0:
+        chunks.append(f"+{more}")
+    return " · ".join(chunks), len(rows)
+
+
+def _deposit_cells(points, price_index=None) -> tuple[str, int, float]:
+    """Колонка «Залежи»: подпись, число точек и выработка лучшей из них (т/мин)."""
+    rows = list(points or [])
+    if not rows:
+        return "", 0, 0.0
+    label, count = deposits_label(rows, price_index)
+    top = _top_point(rows, price_index)
+    return label, count, float(top.tons_per_min()) if top is not None else 0.0
+
+
+def _best_deposit_guide(hit) -> str:
+    """«курс 137°, 2.4 км» до лучшей залежи тела (пусто, если некуда вести)."""
+    if hit is None or hit.point is None:
+        return ""
+    if hit.distance_m is None:
+        return ""
+    if hit.bearing is None:
+        return _format_meters(hit.distance_m)
+    return f"{hit.bearing:.0f}°, {_format_meters(hit.distance_m)}"
+
+
+def _format_meters(meters: float) -> str:
+    if meters >= 1000:
+        return f"{meters / 1000:.1f} {t('unit.km')}"
+    return f"{meters:.0f} {t('unit.m')}"
+
+
 def _planet_class_rank(planet_class: str | None) -> int:
     """Меньше — лучше для Rhino: metal/rocky выше icy/water."""
     text = (planet_class or "").lower()
@@ -226,7 +298,7 @@ def best_sell_hint(price_index, material: str | None, origin=None, jump_range: f
              jumps=(str(choice.jumps) if choice.jumps else "—"))
 
 
-def rows_from_state(state, price_index=None, material: str | None = None) -> list[MiningRow]:
+def rows_from_state(state, price_index=None, material: str | None = None, deposit_store=None) -> list[MiningRow]:
     """Тела текущей системы: PML (Rhino), геология и кольца с хотспотами."""
     rows: list[MiningRow] = []
     system = state.system.name or ""
@@ -238,6 +310,14 @@ def rows_from_state(state, price_index=None, material: str | None = None) -> lis
         body_hotspots: dict[str, int] = dict(getattr(body, "hotspots", {}) or {})
         planet_class = getattr(body, "planet_class", None)
         pml = getattr(body, "mining_locations", None)
+        # свои залежи поверхности: состав известен только по факту копки,
+        # поэтому фильтр материала к этой колонке применяем отдельно
+        own = []
+        if deposit_store is not None:
+            own = deposit_store.for_body(getattr(body, "body_id", None), getattr(body, "name", "") or "")
+            if want:
+                own = [point for point in own if point.resource.casefold() == want.casefold()]
+        dep_text, dep_count, dep_rate = _deposit_cells(own, price_index)
         # PML (Rhino): состав сайта журнал не отдаёт — material/share пустые.
         # Фильтр сырья поверхности к этим строкам не применяется.
         if pml:
@@ -252,6 +332,9 @@ def rows_from_state(state, price_index=None, material: str | None = None) -> lis
                     planet_class=planet_class,
                     pml_count=int(pml),
                     kind=KIND_PML,
+                    deposits=dep_text,
+                    deposit_points=dep_count,
+                    deposit_rate=dep_rate,
                 )
             )
         geo = getattr(body, "geo_signals", None)
@@ -291,6 +374,31 @@ def rows_from_state(state, price_index=None, material: str | None = None) -> lis
                     body_id=getattr(body, "body_id", None),
                     planet_class=planet_class,
                     kind=KIND_RING,
+                    deposits=dep_text,
+                    deposit_points=dep_count,
+                    deposit_rate=dep_rate,
+                )
+            )
+        # свои залежи на теле без PML-счётчика (сигналы просеяли, точку нашли копкой)
+        if own and not pml:
+            top = _top_point(own, price_index)
+            rows.append(
+                MiningRow(
+                    system=system,
+                    body=body.name,
+                    subtype=planet_class or "",
+                    sites=t("mining.deposits_total", n=len(own)),
+                    material=top.resource,
+                    share=0.0,
+                    distance_ls=getattr(body, "distance_ls", None),
+                    body_id=getattr(body, "body_id", None),
+                    planet_class=planet_class,
+                    kind=KIND_PML,
+                    price=top.unit_price(price_index),
+                    price_exact=price_index is not None and price_index.best(top.resource) is not None,
+                    deposits=dep_text,
+                    deposit_points=dep_count,
+                    deposit_rate=dep_rate,
                 )
             )
     rows.sort(key=_rows_sort_key)
@@ -458,6 +566,7 @@ class MiningTab:
         price_index=None,
         belt_store=None,
         hotspot_store=None,
+        deposit_store=None,
         spansh_index=None,
         on_target=None,
         on_copy_system=None,
@@ -472,6 +581,7 @@ class MiningTab:
         self.price_index = price_index
         self.belt_store = belt_store
         self.hotspot_store = hotspot_store
+        self.deposit_store = deposit_store
         self.spansh_index = spansh_index
         self.on_target = on_target or (lambda _name: None)
         self.on_copy_system = on_copy_system
@@ -607,6 +717,19 @@ class MiningTab:
             font=(self.ui_family, self.ui_size),
         )
         self.db_button.pack(side="left", padx=(0, 6))
+        self.deposits_button = tk.Button(
+            bar,
+            text=t("mining.deposits_btn"),
+            command=self.search_deposits,
+            bg=self.colors["panel"],
+            fg=self.colors["fg"],
+            activebackground=self.colors["accent"],
+            activeforeground=self.colors["bg"],
+            relief="flat",
+            padx=10,
+            font=(self.ui_family, self.ui_size),
+        )
+        self.deposits_button.pack(side="left", padx=(0, 6))
         self.save_button = tk.Button(
             bar,
             text=t("mining.save_belt"),
@@ -725,6 +848,7 @@ class MiningTab:
             (getattr(self, "search_button", None), "mining.search"),
             (getattr(self, "local_button", None), "mining.here"),
             (getattr(self, "db_button", None), "mining.db_search"),
+            (getattr(self, "deposits_button", None), "mining.deposits_btn"),
             (getattr(self, "save_button", None), "mining.save_belt"),
             (getattr(self, "rhino_tip", None), "mining.rhino_tip"),
         ):
@@ -794,13 +918,84 @@ class MiningTab:
         if not self._rows:
             self.refresh()
 
+    def search_deposits(self) -> None:
+        """Показать свои залежи поверхности: все тела, где уже копали Rhino."""
+        if self.deposit_store is None or not len(self.deposit_store):
+            self._status.set(t("mining.deposits_none"))
+            return
+        material = self._material_now()
+        want = mining.canonical_mineral(material) if material else ""
+        store = self.deposit_store
+        state = self._state
+        body_id = getattr(state.status, "body_id", None) if state is not None else None
+        lat = getattr(state.status, "lat", None) if state is not None else None
+        lon = getattr(state.status, "lon", None) if state is not None else None
+        radius = getattr(state.status, "planet_radius", None) if state is not None else None
+        by_body: dict[tuple, list] = {}
+        for point in store.list():
+            if want and point.resource.casefold() != want.casefold():
+                continue
+            by_body.setdefault((point.system, point.body_id, point.body), []).append(point)
+        rows: list[MiningRow] = []
+        for (_system, _body_id, body_name), points in by_body.items():
+            dep_text, dep_count, dep_rate = _deposit_cells(points, self.price_index)
+            top = _top_point(points, self.price_index)
+            own_body = _body_id is not None and body_id is not None and int(_body_id) == int(body_id)
+            best = store.best(
+                body_id=_body_id,
+                body=body_name,
+                lat=lat if own_body else None,
+                lon=lon if own_body else None,
+                radius_m=radius if own_body else None,
+                resource=want or None,
+                price_index=self.price_index,
+            )
+            rows.append(
+                MiningRow(
+                    system=_system,
+                    body=body_name,
+                    subtype=top.planet_class or "",
+                    sites=t("mining.deposits_total", n=len(points)),
+                    material=top.resource,
+                    distance_ls=None,
+                    body_id=_body_id,
+                    address=top.address,
+                    planet_class=top.planet_class,
+                    kind=KIND_PML,
+                    price=top.unit_price(self.price_index),
+                    price_exact=self.price_index is not None and self.price_index.best(top.resource) is not None,
+                    deposits=dep_text,
+                    deposit_points=dep_count,
+                    deposit_rate=dep_rate,
+                    rings=_best_deposit_guide(best),
+                )
+            )
+        rows.sort(key=lambda row: (-row.deposit_rate, -row.price, row.system.lower(), row.body.lower()))
+        self._source = "deposits"
+        self._rows = rows
+        self._render()
+        best_row = rows[0] if rows else None
+        if best_row is None:
+            self._status.set(t("mining.deposits_none"))
+            return
+        rate = t("mining.deposits_rate", rate=f"{best_row.deposit_rate:.1f} {t('mining.unit_tpm')}")
+        self._status.set(
+            t(
+                "mining.deposits_status",
+                n=len(rows),
+                bodies=len(by_body),
+                resource=best_row.material or "—",
+                rate=rate,
+            )
+        )
+
     def refresh(self, *, quiet: bool = False) -> None:
         """Перечитать текущую систему из журнала."""
         if self._state is None:
             return
         material = self._material_now()
         self._source = "here"
-        self._rows = rows_from_state(self._state, self.price_index, material)
+        self._rows = rows_from_state(self._state, self.price_index, material, self.deposit_store)
         self._render()
         if not quiet or not self._rows:
             self._status.set(self._local_status_text(material))

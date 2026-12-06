@@ -23,6 +23,9 @@ HOTSPOT_AVG_PRICE_CR: dict[str, int] = {
     "Painite": 65_000,
     "Osmium": 64_000,
     "Tritium": 54_000,
+    # гелий-3 — топливо/товар; в HOTSPOT_AVG_PRICE_CR его не было, а точка
+    # PML с ним встречается. Значение — средняя галактическая цена, не хотспот.
+    "Helium-3": 24_000,
     "Palladium": 52_000,
     "Gold": 48_000,
     "Bromellite": 38_000,
@@ -46,14 +49,24 @@ HOTSPOT_AVG_PRICE_CR: dict[str, int] = {
 
 
 def hotspot_avg_price(name: str | None) -> int:
-    """Средняя цена cr/t; 0 если минерал неизвестен."""
+    """Средняя цена cr/t; 0 если минерал неизвестен.
+
+    Кроме точного совпадения понимает «слипшиеся» варианты (`helium3`), которые
+    приходят из журнала: индекс строится по нормализованному имени.
+    """
     if not name:
         return 0
     direct = HOTSPOT_AVG_PRICE_CR.get(name)
     if direct is not None:
         return int(direct)
     lower = {k.lower(): v for k, v in HOTSPOT_AVG_PRICE_CR.items()}
-    return int(lower.get(str(name).lower()) or 0)
+    hit = lower.get(str(name).lower())
+    if hit is not None:
+        return int(hit)
+    canonical = _commodity_index().get(_key(name))
+    if canonical:
+        return int(HOTSPOT_AVG_PRICE_CR.get(canonical, 0))
+    return 0
 
 
 def sorted_hotspots(hotspots: dict[str, int] | None) -> list[tuple[str, int, int]]:

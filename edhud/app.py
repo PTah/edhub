@@ -39,6 +39,7 @@ from .model import GameState
 from .route import Route
 from .belts import BeltStore
 from .carrier import CarrierFuelStore
+from .deposits import DepositStore
 from .hotspots import HotspotStore
 from .spanshdb import SpanshIndex
 from .stats import StatsStore
@@ -128,6 +129,8 @@ class App:
         self._route_local_seen: set[str] = set()
         self.belt_store = BeltStore()
         self.hotspot_store = HotspotStore()
+        # залежи поверхности (Rhino): узнаём только после копки, зато с lat/lon
+        self.deposit_store = DepositStore()
         self.stats = StatsStore()
         self.spansh_index = SpanshIndex()
         self.prices = prices.MarketIndex()
@@ -381,6 +384,9 @@ class App:
             self.collect_eddn()
             # кольца, которые просканировали, — в свою базу хотспотов
             self.hotspot_store.harvest(self.state)
+            # тонны с поверхности (MiningRefined + lat/lon) — в базу залежей
+            if self.deposit_store.absorb(self.state):
+                self.deposit_store.save_if_dirty()
             # остаток трития носителя переживает перезапуск (carrier.json)
             self.carrier_fuel.remember(self.state.carrier)
             # сначала дотягиваем прыжок по DepartureTime — потом звуки видят новый state
@@ -395,7 +401,7 @@ class App:
             self.autosave()
             if self.overlay is not None:
                 view = hudmodel.build_view(
-                    self.state, self.cfg, expanded=self.expanded, hint=self.hint()
+                    state, cfg, expanded=self.expanded, hint=self.hint(), deposit_store=self.deposit_store
                 )
                 if self._voice_alert and not view.alert:
                     view.alert = self._voice_alert
@@ -781,6 +787,7 @@ class App:
             cfg=self.cfg,
             belt_store=self.belt_store,
             hotspot_store=self.hotspot_store,
+            deposit_store=self.deposit_store,
             spansh_index=self.spansh_index if self.cfg.spansh_db else None,
             price_index=self.prices,
             system_store=self.store,

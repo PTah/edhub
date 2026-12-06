@@ -48,6 +48,24 @@ class SurfaceDeposit:
     body_id: int | None = None
     radius_m: float = 0.0
     ts: float = 0.0
+    # время первой тонны у этой залежи: разница с ts даёт «сколько копали»
+    first_ts: float = 0.0
+    # сколько тонн уже уехало в постоянную базу (deposits.DepositStore),
+    # чтобы тик не записывал одни и те же тонны по второму разу
+    absorbed: int = 0
+
+    def minutes(self) -> float:
+        """Сколько минут заняла залежь (0 — если время не набралось)."""
+        if not self.first_ts or not self.ts or self.ts <= self.first_ts:
+            return 0.0
+        return (self.ts - self.first_ts) / 60.0
+
+    def tons_per_min(self) -> float:
+        """Тонн в минуту по этой залежи; 0 — данных мало."""
+        minutes = self.minutes()
+        if self.tons < 2 or minutes < 0.5:
+            return 0.0
+        return self.tons / minutes
 
 
 class MiningMetrics:
@@ -191,6 +209,8 @@ class MiningMetrics:
             if surface_distance_m(deposit.lat, deposit.lon, lat, lon, R) <= DEPOSIT_MERGE_M:
                 deposit.tons += 1
                 deposit.ts = now
+                if not deposit.first_ts:
+                    deposit.first_ts = now
                 # уточняем центр средним (достаточно для сессии)
                 n = deposit.tons
                 deposit.lat = deposit.lat + (lat - deposit.lat) / n
@@ -210,6 +230,7 @@ class MiningMetrics:
                 body_id=body_id_int,
                 radius_m=radius,
                 ts=now,
+                first_ts=now,
             )
         )
 

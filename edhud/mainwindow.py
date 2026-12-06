@@ -579,6 +579,7 @@ class MainWindow:
         cfg=None,
         belt_store: BeltStore | None = None,
         hotspot_store=None,
+        deposit_store=None,
         spansh_index=None,
         on_copy_system: Callable[[str], None] | None = None,
         on_copy_carrier: Callable[[str], None] | None = None,
@@ -599,6 +600,7 @@ class MainWindow:
         self.cfg = cfg
         self.belt_store = belt_store if belt_store is not None else BeltStore()
         self.hotspot_store = hotspot_store
+        self.deposit_store = deposit_store
         self.spansh_index = spansh_index
         self.price_index = price_index
         self.system_store = system_store
@@ -872,6 +874,7 @@ class MainWindow:
             price_index=self.price_index,
             belt_store=self.belt_store,
             hotspot_store=self.hotspot_store,
+            deposit_store=self.deposit_store,
             on_target=self._set_mining_target,
             spansh_index=self.spansh_index,
             on_copy_system=self._copy_belt_system,
