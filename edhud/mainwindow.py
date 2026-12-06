@@ -1905,20 +1905,25 @@ class MainWindow:
             self.mining_tab.set_state(state)
         if getattr(self, "worth_tab", None) is not None and self._shown_tab == "worth":
             self.worth_tab.set_state(state)
-        if not self._visible:
-            # всё равно обновляем редко — но дешевле пропускать, если скрыто
-            key = self._snapshot_key(state)
-            if key == self._last_key:
-                return
         key = self._snapshot_key(state)
         if key == self._last_key:
             return
+        try:
+            self._paint_snapshot(state)
+        except Exception:
+            # Ключ не фиксируем: иначе одна неудачная отрисовка «запомнит»
+            # состояние как нарисованное, и таблица Bodies/Route замрёт до
+            # следующего изменения в журнале. Следующий кадр попробует снова.
+            raise
         self._last_key = key
+
+    def _paint_snapshot(self, state: GameState) -> None:
+        """Заголовок, маршрут и таблицы тел: то, что зависит от снимка состояния."""
         self._update_header(state)
         route_key = self._route_key(state)
         if route_key != self._last_route_key:
-            self._last_route_key = route_key
             self._update_route(state)
+            self._last_route_key = route_key
         self._update_bodies(state)
         self._sync_sphere_progress(state)
 

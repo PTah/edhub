@@ -399,48 +399,77 @@ class App:
             self._lookup_route_discoverers()
             self._lookup_route_bio()
             self.autosave()
-            if self.overlay is not None:
-                view = hudmodel.build_view(
-                    self.state,
-                    self.cfg,
-                    expanded=self.expanded,
-                    hint=self.hint(),
-                    deposit_store=self.deposit_store,
-                )
-                if self._voice_alert and not view.alert:
-                    view.alert = self._voice_alert
-                    self._voice_alert = None
-                self.overlay.set_view(view)
-                self.overlay.set_bio(hudmodel.build_bio_board(self.state))
-                self.overlay.set_planet_dim(self.state.in_atmosphere)
-                # на станции/авианосце HUD и био-панель не мешают
-                self.overlay.set_docked(self.state.status.docked)
-                # вне игры (не запущена / главное меню) — панели прячем целиком
-                self.overlay.set_in_game(self.state.in_game and self._game_alive())
-                # на поверхности планеты/пешком верхний дашборд приглушаем
-                self.overlay.set_grounded(self.state.grounded)
-                # открыто меню игры (карта, Carrier Management) — панели почти невидимы
-                self.overlay.set_gui_focus(self.state.status.gui_focus, self.state.music_track)
-                # exclusive мог пойматься до in_game — догоняем one-shot из тика
-                self._maybe_warn_exclusive_fullscreen()
-            if self.mainwindow is not None:
-                self.mainwindow.update_state(self.state)
         except Exception:
             self._note_tick_error()
 
-    def _note_tick_error(self) -> None:
-        """Ошибка кадра не должна останавливать окно: иначе нет ни трея, ни выхода."""
-        now = time.time()
-        if now - getattr(self, "_tick_error_at", 0.0) < 30:
+        # Оверлей и окно обновляются РАЗДЕЛЬНО и каждый в своём try: раньше
+        # они стояли в одном блоке, и падение отрисовки HUD (например, ошибка
+        # текста) не давало обновиться вкладкам Bodies/Route и автопереключению.
+        self._paint_overlay()
+        self._paint_window()
+
+    def _paint_overlay(self) -> None:
+        """Верхний HUD: своя ошибка не должна трогать окно и вкладки."""
+        if self.overlay is None:
             return
-        self._tick_error_at = now
+        try:
+            view = hudmodel.build_view(
+                self.state,
+                self.cfg,
+                expanded=self.expanded,
+                hint=self.hint(),
+                deposit_store=self.deposit_store,
+            )
+            if self._voice_alert and not view.alert:
+                view.alert = self._voice_alert
+                self._voice_alert = None
+            self.overlay.set_view(view)
+            self.overlay.set_bio(hudmodel.build_bio_board(self.state))
+            self.overlay.set_planet_dim(self.state.in_atmosphere)
+            # на станции/авианосце HUD и био-панель не мешают
+            self.overlay.set_docked(self.state.status.docked)
+            # вне игры (не запущена / главное меню) — панели прячем целиком
+            self.overlay.set_in_game(self.state.in_game and self._game_alive())
+            # на поверхности планеты/пешком верхний дашборд приглушаем
+            self.overlay.set_grounded(self.state.grounded)
+            # открыто меню игры (карта, Carrier Management) — панели почти невидимы
+            self.overlay.set_gui_focus(self.state.status.gui_focus, self.state.music_track)
+            # exclusive мог пойматься до in_game — догоняем one-shot из тика
+            self._maybe_warn_exclusive_fullscreen()
+        except Exception:
+            self._note_tick_error("overlay")
+
+    def _paint_window(self) -> None:
+        """Окно Summary: Bodies/Route, вкладки и автопереключение."""
+        if self.mainwindow is None:
+            return
+        try:
+            self.mainwindow.update_state(self.state)
+        except Exception:
+            self._note_tick_error("window")
+
+    def _note_tick_error(self, where: str = "tick") -> None:
+        """Ошибка кадра не должна останавливать окно: иначе нет ни трея, ни выхода.
+
+        У каждой части (`tick`, `overlay`, `window`) свой лимит записи, иначе
+        падение HUD «съедало» бы окно лога на 30 секунд и настоящая причина
+        ошибки окна в лог бы не попала.
+        """
+        now = time.time()
+        seen = getattr(self, "_tick_error_at", None)
+        if not isinstance(seen, dict):
+            seen = {}
+            self._tick_error_at = seen
+        if now - float(seen.get(where, 0.0)) < 30:
+            return
+        seen[where] = now
         try:
             import traceback
 
             path = config_mod.app_dir() / "error.log"
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a", encoding="utf-8") as handle:
-                handle.write(traceback.format_exc() + "\n")
+                handle.write(f"[{where}]\n" + traceback.format_exc() + "\n")
         except OSError:
             pass
 

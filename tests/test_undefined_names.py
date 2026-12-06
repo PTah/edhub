@@ -166,8 +166,39 @@ class UndefinedNameTests(unittest.TestCase):
                     )
         self.assertEqual(problems, [], "\n".join(problems))
 
+    def _build_view_calls(self, tree: ast.AST, function_name: str) -> list[ast.Call]:
+        func = None
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == function_name:
+                func = node
+                break
+        self.assertIsNotNone(func, f"в App пропала функция {function_name}()")
+        return [
+            sub
+            for sub in ast.walk(func)
+            if isinstance(sub, ast.Call)
+            and isinstance(sub.func, ast.Attribute)
+            and sub.func.attr == "build_view"
+        ]
+
     def test_tick_builds_view_from_self_state(self) -> None:
-        """Главный регресс: `tick` должен звать build_view(self.state, self.cfg)."""
+        """Главный регресс: вид собирается из self.state/self.cfg.
+
+        Отрисовка HUD вынесена в `_paint_overlay`, чтобы её ошибка не мешала
+        обновлять окно и вкладки.
+        """
+        source = (ROOT / "edhud" / "app.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        calls = self._build_view_calls(tree, "_paint_overlay")
+        self.assertTrue(calls, "_paint_overlay() больше не обновляет оверлей")
+        for call in calls:
+            first = ast.unparse(call.args[0])
+            second = ast.unparse(call.args[1])
+            self.assertEqual(first, "self.state", f"build_view получил {first!r} вместо self.state")
+            self.assertEqual(second, "self.cfg", f"build_view получил {second!r} вместо self.cfg")
+
+    def test_tick_paints_overlay_and_window_separately(self) -> None:
+        """Кадр обязан обновлять HUD и окно независимо, каждый в своём try."""
         source = (ROOT / "edhud" / "app.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         tick = None
@@ -176,19 +207,24 @@ class UndefinedNameTests(unittest.TestCase):
                 tick = node
                 break
         self.assertIsNotNone(tick, "в App пропал tick()")
-        calls = [
-            sub
+        called = {
+            sub.func.attr
             for sub in ast.walk(tick)
-            if isinstance(sub, ast.Call)
-            and isinstance(sub.func, ast.Attribute)
-            and sub.func.attr == "build_view"
-        ]
-        self.assertTrue(calls, "tick() больше не обновляет оверлей")
-        for call in calls:
-            first = ast.unparse(call.args[0])
-            second = ast.unparse(call.args[1])
-            self.assertEqual(first, "self.state", f"build_view получил {first!r} вместо self.state")
-            self.assertEqual(second, "self.cfg", f"build_view получил {second!r} вместо self.cfg")
+            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute)
+        }
+        self.assertIn("_paint_overlay", called, "tick() не рисует верхний HUD")
+        self.assertIn("_paint_window", called, "tick() не обновляет окно Summary")
+        # и обе части обёрнуты в собственный try
+        for name in ("_paint_overlay", "_paint_window"):
+            calls = self._build_view_calls(tree, name) if name == "_paint_overlay" else None
+            del calls
+            func = next(
+                node
+                for node in ast.walk(tree)
+                if isinstance(node, ast.FunctionDef) and node.name == name
+            )
+            handlers = [n for n in ast.walk(func) if isinstance(n, ast.Try) and n.handlers]
+            self.assertTrue(handlers, f"{name}() не ловит свои ошибки отдельно")
 
     def test_tick_error_is_logged_not_swallowed_silently(self) -> None:
         """Ошибка кадра обязана попадать в error.log, а не теряться."""
