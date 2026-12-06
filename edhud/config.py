@@ -94,6 +94,145 @@ def config_path() -> Path:
     return app_dir() / "config.json"
 
 
+# ------------------------------------------------------------------ бэкапы
+# Сколько последних версий настроек держим. Каталог — `cfg_backup` рядом с
+# config.json, то есть в рабочей папке приложения.
+CFG_BACKUPS = 7
+BACKUP_DIRNAME = "cfg_backup"
+# Ключи, изменение которых НЕ создаёт новый бэкап: чистый шум от перетаскивания
+# окна и правки ширины колонок. Конфиг сохраняется на каждое такое изменение
+# (каждые 400 мс), поэтому без фильтра семь слотов вытеснились бы за секунды.
+COSMETIC_KEYS = (
+    "main_geometry",
+    "main_x",
+    "main_y",
+    "settings_geometry",
+    "bodies_columns",
+    "route_columns",
+    "sphere_columns",
+    "mining_columns",
+    "carrier_columns",
+    "bodies_sort",
+    "bodies_sort_desc",
+)
+
+
+def backup_dir(path: Path | None = None) -> Path:
+    """Каталог бэкапов настроек рядом с конфигом."""
+    return (path or config_path()).parent / BACKUP_DIRNAME
+
+
+def _backup_names() -> list[str]:
+    return [f"config-{index}.json" for index in range(CFG_BACKUPS)]
+
+
+def _parse_config(raw: bytes) -> dict | None:
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _essential(data: dict | None) -> dict | None:
+    """Настройки без «косметики»: по ним видно, изменилось ли что-то по сути."""
+    if not isinstance(data, dict):
+        return None
+    picked: dict = {}
+    for key, value in data.items():
+        if key in COSMETIC_KEYS:
+            continue
+        if isinstance(value, dict):
+            picked[key] = tuple(sorted((str(k), str(v)) for k, v in value.items()))
+        elif isinstance(value, list):
+            picked[key] = tuple(str(item) for item in value)
+        else:
+            picked[key] = value
+    return picked
+
+
+def _backup_files(directory: Path) -> list[tuple[int, float, Path]]:
+    found: list[tuple[int, float, Path]] = []
+    for name in _backup_names():
+        path = directory / name
+        try:
+            found.append((int(name.split("-")[1].split(".")[0]), path.stat().st_mtime, path))
+        except (OSError, ValueError, IndexError):
+            continue
+    found.sort(key=lambda item: item[1])
+    return found
+
+
+def backup_config(path: Path | None = None) -> Path | None:
+    """Сохранить текущий конфиг в cfg_backup/, держать CFG_BACKUPS версий.
+
+    Ротация по времени: самый старый файл уходит, освободившийся номер
+    занимает свежая копия. Две тонкости, без которых бэкапы бесполезны:
+
+    * одинаковые состояния не дублируются — иначе перетаскивание окна
+      (сохранение каждые 400 мс) вытеснило бы все семь слотов за секунды;
+    * если изменилось что-то важное (ключ API, сеть, тема), копия делается
+      всегда, даже если по остальным полям совпадает.
+    """
+    source = path or config_path()
+    directory = backup_dir(source)
+    try:
+        if not source.is_file() or source.stat().st_size <= 0:
+            return None
+        raw = source.read_bytes()
+    except OSError:
+        return None
+    current = _parse_config(raw)
+    if current is None:
+        # битый файл не бэкапим: он бы занял слот
+        return None
+    existing = _backup_files(directory)
+    if existing:
+        newest = existing[-1][2]
+        try:
+            previous_raw = newest.read_bytes()
+        except OSError:
+            previous_raw = b""
+        if previous_raw == raw:
+            return None
+        if _essential(_parse_config(previous_raw)) == _essential(current):
+            # поменялась только раскладка/геометрия — обновляем последнюю копию,
+            # не занимая новый слот
+            try:
+                newest.write_bytes(raw)
+                os.utime(newest, None)
+            except OSError:
+                return None
+            return newest
+    directory.mkdir(parents=True, exist_ok=True)
+    # свободный номер: сначала неиспользованные, иначе номер самого старого
+    used = {number for number, _mtime, _path in existing}
+    free = next((n for n in range(CFG_BACKUPS) if n not in used), None)
+    if free is None:
+        if len(existing) >= CFG_BACKUPS:
+            _number, _mtime, oldest = existing[0]
+            free = _number
+            try:
+                oldest.unlink()
+            except OSError:
+                return None
+        else:
+            free = 0
+    target = directory / _backup_names()[free]
+    tmp = target.with_suffix(".tmp")
+    try:
+        tmp.write_bytes(raw)
+        tmp.replace(target)
+    except OSError:
+        return None
+    return target
+
+
+def backup_list(path: Path | None = None) -> list[Path]:
+    """Бэкапы от старых к новым (для диагностики и восстановления)."""
+    return [item[2] for item in _backup_files(backup_dir(path))]
+
+
 def journal_dir_candidates() -> list[Path]:
     home = Path.home()
     saved = "Frontier Developments/Elite Dangerous"
@@ -298,12 +437,10 @@ class Config:
         path = path or config_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         # Перед перезаписью держим копию: настройки (ключи EDSM/INARA, раскладка,
-        # тема) восстановить иначе нельзя. Ровно этой страховки не хватило,
-        # когда тесты записали дефолты поверх рабочего config.json.
+        # тема) восстановить иначе нельзя. Копии кладём в cfg_backup/ рядом с
+        # конфигом, храним CFG_BACKUPS последних версий (см. backup_config).
         try:
-            if path.is_file() and path.stat().st_size > 0:
-                backup = path.with_suffix(path.suffix + ".bak")
-                backup.write_bytes(path.read_bytes())
+            backup_config(path)
         except OSError:
             pass
         path.write_text(json.dumps(self.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")

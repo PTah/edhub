@@ -24,36 +24,107 @@ class ConfigBackupTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.path = Path(self._tmp.name) / "config.json"
+        self.backups = Path(self._tmp.name) / "cfg_backup"
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
     def test_save_keeps_previous_version(self) -> None:
-        """При сохранении прошлый файл остаётся как .bak — есть чем восстановить."""
+        """При сохранении прошлый файл попадает в cfg_backup/ — есть чем восстановить."""
         first = Config()
         first.edsm_commander = "Papat"
         first.save(self.path)
-        self.assertFalse(self.path.with_suffix(".json.bak").exists())
+        self.assertFalse(self.backups.exists())
 
         second = Config()
         second.edsm_commander = "Другой"
         second.save(self.path)
 
-        backup = self.path.with_suffix(".json.bak")
-        self.assertTrue(backup.is_file(), "бэкап настроек не создан")
-        restored = json.loads(backup.read_text(encoding="utf-8"))
+        files = sorted(self.backups.glob("config-*.json"))
+        self.assertEqual(len(files), 1, "бэкап настроек не создан")
+        restored = json.loads(files[0].read_text(encoding="utf-8"))
         self.assertEqual(restored["edsm_commander"], "Papat")
 
     def test_broken_config_is_not_lost(self) -> None:
-        """Даже если новый конфиг пустой, старый лежит в .bak."""
+        """Даже если новый конфиг пустой, старый лежит в cfg_backup/."""
         good = Config()
         good.inara_api_key = "secret-key"
         good.inara_commander = "Papat"
         good.save(self.path)
         Config().save(self.path)  # записали дефолты
-        backup = json.loads(self.path.with_suffix(".json.bak").read_text(encoding="utf-8"))
-        self.assertEqual(backup["inara_api_key"], "secret-key")
-        self.assertEqual(backup["inara_commander"], "Papat")
+        backups = list(self.backups.glob("config-*.json"))
+        self.assertEqual(len(backups), 1)
+        data = json.loads(backups[0].read_text(encoding="utf-8"))
+        self.assertEqual(data["inara_api_key"], "secret-key")
+        self.assertEqual(data["inara_commander"], "Papat")
+
+    def test_only_seven_backups_are_kept(self) -> None:
+        """Держим ровно CFG_BACKUPS версий, старые вытесняются."""
+        cfg = Config()
+        for index in range(15):
+            cfg.mining_target = f"Tritium-{index}"
+            cfg.save(self.path)
+        files = list(self.backups.glob("config-*.json"))
+        self.assertEqual(len(files), config_mod.CFG_BACKUPS)
+        self.assertEqual(config_mod.CFG_BACKUPS, 7)
+
+    def test_resize_does_not_flush_all_backups(self) -> None:
+        """Перетаскивание окна меняет только геометрию — слоты не занимаются.
+
+        Конфиг сохраняется при каждом изменении раскладки (каждые 400 мс);
+        без этой защиты семь слотов вытеснились бы за пару секунд.
+        """
+        cfg = Config()
+        cfg.edsm_api_key = "my-key"
+        cfg.mining_target = "Painite"
+        for step in range(20):
+            cfg.main_geometry = f"1200x800+{step}+{step}"
+            cfg.save(self.path)
+        files = list(self.backups.glob("config-*.json"))
+        self.assertLessEqual(len(files), 2, f"геометрия заняла {len(files)} слотов")
+
+    def test_important_change_always_backed_up(self) -> None:
+        """Смена ключа API — важное изменение, копия делается сразу.
+
+        Бэкап хранит состояние *до* сохранения, поэтому после трёх сохранений
+        в cfg_backup/ лежат два предыдущих состояния, а текущее — в config.json.
+        """
+        cfg = Config()
+        cfg.mining_target = "Painite"
+        cfg.save(self.path)
+        cfg.edsm_api_key = "brand-new-key"
+        cfg.save(self.path)
+        cfg.edsm_api_key = "another-key"
+        cfg.save(self.path)
+
+        contents = [
+            json.loads(path.read_text(encoding="utf-8"))["edsm_api_key"]
+            for path in sorted(self.backups.glob("config-*.json"))
+        ]
+        self.assertIn("brand-new-key", contents)
+        current = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(current["edsm_api_key"], "another-key")
+
+    def test_identical_state_is_not_duplicated(self) -> None:
+        """Повторное сохранение без изменений не занимает слот."""
+        cfg = Config()
+        cfg.mining_target = "Painite"
+        cfg.save(self.path)  # на диске появился конфиг
+        cfg.save(self.path)  # появился бэкап
+        before = len(list(self.backups.glob("config-*.json")))
+        for _ in range(5):
+            cfg.save(self.path)
+        after = len(list(self.backups.glob("config-*.json")))
+        self.assertEqual(before, after, "одинаковое состояние продублировалось")
+
+    def test_backup_dir_lives_next_to_config(self) -> None:
+        self.assertEqual(config_mod.backup_dir(self.path), self.backups)
+
+    def test_corrupt_config_is_not_backed_up(self) -> None:
+        """Битый файл не должен занимать слот бэкапа."""
+        self.path.write_text("{не json", encoding="utf-8")
+        Config().save(self.path)
+        self.assertEqual(list(self.backups.glob("config-*.json")), [])
 
 
 class ConfigOwnershipTests(unittest.TestCase):
