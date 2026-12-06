@@ -467,7 +467,7 @@ lat/lon из `Status.json` склеиваются в точки (радиус с
 ## Тесты и разработка
 
 ```bash
-python -m unittest discover -s tests     # 522 теста: критерии, регионы, стоимость,
+python -m unittest discover -s tests     # 524 теста: критерии, регионы, стоимость,
                                          # EDSM/Spansh, EDDN/ZMTP, Legacy, хотспоты,
                                          # статистика сессий, вкладки, приглушение панелей,
                                          # справочник колец и плотность, метрики добычи,
@@ -481,6 +481,12 @@ python tools/eddn_probe.py               # что идёт в живом фид�
 python tools/check_imports.py            # неиспользуемые импорты
 python tools/make_icon.py                # data/edhud.ico и .png из data/edhud-icon.svg
 ```
+
+Окна тестов не попадают на экран: `edhud.testing.hide_test_windows()` (зовётся из
+`tests/__init__.py` и `conftest.py`) делает их прозрачными и не topmost, а корень
+`Tk()` уводит в `withdraw()`. Работает и под `unittest`, и под `pytest` — раньше
+патч жил только в `conftest.py`, и при прогоне `unittest` десятки окон всплывали
+поверх игры. Посмотреть окно глазами: `EDHUD_TEST_SHOW_WINDOWS=1`.
 
 ## Данные, лицензии, благодарности
 
