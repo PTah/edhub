@@ -23,6 +23,7 @@ from . import (
     edsm_upload,
     extensions,
     galaxy,
+    hangwatch,
     hudmodel,
     icon,
     inara_upload,
@@ -386,6 +387,9 @@ class App:
 
     # ------------------------------------------------------------------- loop
     def tick(self) -> None:
+        # Отметка для сторожа зависаний: кадр дошёл до этого места — значит
+        # главный цикл жив. Иначе сторож решит, что мы встали (см. hangwatch).
+        hangwatch.beat()
         try:
             self.sync_system()
             self.collect_remote()

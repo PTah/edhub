@@ -560,9 +560,17 @@ Material Trader (`mining.RAW_MATERIAL_LINES`).
 * чтение `Status.json` больше не запоминает `mtime` до разбора: битый кадр
   (игра переписывает файл каждую секунду) раньше считался прочитанным, и
   координаты замирали;
-* в `run.py` включён `faulthandler.dump_traceback_later(20)`: если GUI не
-  отвечает 20 с, стеки Python уходят в
-  `%LOCALAPPDATA%/EliteDangerousHUD/hang_trace.log`.
+* сторож зависаний (`edhud/hangwatch.py`) пишет стеки Python в
+  `%LOCALAPPDATA%/EliteDangerousHUD/hang_trace.log` **только когда главный
+  цикл реально встал** дольше 20 с. Метку ставит сам `App.tick`, а сторож
+  сравнивает её с часами. Раньше здесь стоял
+  `faulthandler.dump_traceback_later(20, repeat=True)`: `repeat` означает не
+  «повторить, если всё ещё висит», а «дампить каждые 20 с всегда». 7 декабря
+  за 17 минут работы в лог легло 53 дампа по 12 потоков, хотя главный цикл
+  был жив, и на 54-м CPython упал внутри `_Py_DumpTracebackThreads`
+  (чтение по нулевому указателю) — EDHUD закрылся сам. Новый сторож обходит
+  потоки через `sys._current_frames()` на чистом Python, поэтому такого
+  падения в C-коде `faulthandler` не будет вовсе.
 
 ## Тесты и разработка
 

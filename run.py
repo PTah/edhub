@@ -327,26 +327,25 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _install_hang_watchdog() -> object | None:
-    """Писать стеки Python, если GUI перестал отвечать.
+    """Писать стеки Python, если главный цикл реально встал.
 
-    `faulthandler.dump_traceback_later` не останавливает процесс: он только
-    складывает в файл, на чём именно встал главный поток. Без этого «программа
-    зависла» не диагностируется: окон уже нет, а лог молчит. Файл рядом с
-    остальными: `%LOCALAPPDATA%/EliteDangerousHUD/hang_trace.log`.
+    Сторож сравнивает метку последнего кадра (`edhud.hangwatch.beat()`) с
+    текущим временем, поэтому пишет ровно тогда, когда приложение висит, — а
+    не каждые 20 с подряд. Почему не `faulthandler.dump_traceback_later`:
+    с `repeat=True` он дампит все потоки вечно, и 7 декабря CPython упал на
+    54-м дампе (`_Py_DumpTracebackThreads`, чтение по нулевому указателю) —
+    процесс закрылся «сам». Подробности в `edhud/hangwatch.py`.
     """
     try:
-        import faulthandler
         from edhud import config as config_mod
+        from edhud import hangwatch
 
         path = config_mod.app_dir() / "hang_trace.log"
         path.parent.mkdir(parents=True, exist_ok=True)
-        handle = path.open("a", encoding="utf-8")
-        handle.write(f"\n=== EDHUD {time.strftime('%Y-%m-%d %H:%M:%S')} старт ===\n")
-        handle.flush()
-        # 20 с без ответа — уже зависание, а не «долгий кадр»
-        faulthandler.dump_traceback_later(20, repeat=True, file=handle, exit=False)
-        return handle
-    except (OSError, AttributeError, ValueError):
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(f"\n=== EDHUD {time.strftime('%Y-%m-%d %H:%M:%S')} старт ===\n")
+        return hangwatch.install(path)
+    except (OSError, AttributeError, ValueError, ImportError):
         return None
 
 
@@ -366,21 +365,17 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 1
     watchdog = None
-    if args.cmd == "run":
+    # В терминальном режиме нет главного цикла tkinter и метки кадра: сторож
+    # там только писал бы «зависание» на ровном месте.
+    if args.cmd == "run" and not getattr(args, "tui", False):
         watchdog = _install_hang_watchdog()
     try:
         return int(args.func(args) or 0)
     finally:
         if watchdog is not None:
             try:
-                import faulthandler
-
-                faulthandler.cancel_dump_traceback_later()
-            except (ImportError, AttributeError):
-                pass
-            try:
-                watchdog.close()
-            except (OSError, ValueError):
+                watchdog.stop()
+            except (AttributeError, RuntimeError):
                 pass
 
 
