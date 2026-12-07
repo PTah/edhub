@@ -14,6 +14,7 @@ from urllib.parse import quote
 
 from . import config as config_mod
 from . import (
+    applog,
     canonn,
     carrierevents,
     carriersound,
@@ -183,6 +184,10 @@ class App:
         self._route_bio_busy = False
         self._route_bio_key: tuple | None = None
         self._fullscreen_warned = False
+        # Лог сессии: имя файла — дата и время старта, в полночь ротация.
+        # Каталог из настроек (log_dir), по умолчанию — рядом с данными.
+        self.log = applog.SessionLog(applog.resolve_dir(getattr(cfg, "log_dir", "")))
+        self._started_at = time.monotonic()
 
     def _make_remote_client(self) -> remote.RemoteClient | None:
         if not self.cfg.remote_enabled:
@@ -206,6 +211,30 @@ class App:
             return False
         return True
 
+    def _cleanup_leftovers(self) -> None:
+        """Убрать мусор прошлых запусков и записать, что именно убрали.
+
+        Старые загрузки обновлений, брошенные распаковки onefile в `%TEMP%` —
+        всё это копилось молча. Делаем при старте (а не где-то в цикле),
+        потому что именно после падения эти каталоги и остаются. Ошибки
+        чистки не мешают запуску.
+        """
+        try:
+            from . import update as update_mod
+        except Exception:  # noqa: BLE001 — без чистки программа обязана работать
+            return
+        report: list[str] = []
+        try:
+            before = update_mod.leftovers()
+            if before:
+                update_mod.cleanup_staging()
+                report.append(", ".join(f"{kind}: {count}" for kind, count in before.items()))
+        except Exception as exc:  # noqa: BLE001
+            self.log.error("чистка прошлых запусков не удалась", exc)
+            return
+        if report:
+            self.log.info("убрано при старте: " + "; ".join(report))
+
     def load_locked_route(self) -> None:
         path = self.cfg.locked_route
         if not path:
@@ -222,6 +251,12 @@ class App:
 
     def start(self) -> None:
         assert self.journal_dir is not None
+        self.log.start(
+            f"старт EDHUD {applog.app_version()} "
+            f"({applog.platform_text()}); журналы: {self.journal_dir}; "
+            f"каталог логов: {self.log.directory}; pid {os.getpid()}"
+        )
+        self._cleanup_leftovers()
         self.load_locked_route()
         if self.demo_speed is not None:
             self.demo_player = demo.DemoPlayer(self.journal_dir, self.demo_speed)
@@ -234,7 +269,7 @@ class App:
             on_event=self._on_event,
             on_status=self._on_status,
             on_catchup_done=self._on_journal_catchup,
-            error_log=config_mod.app_dir() / "edhud.log",
+            error_log=self.log.path or (config_mod.app_dir() / "edhud.log"),
         )
         self.watcher.start()
         if self.cfg.voice_enabled:
@@ -301,14 +336,8 @@ class App:
         )
 
     def _log(self, text: str) -> None:
-        """Строка в edhud.log — чтобы «застрявшая» система была видна постфактум."""
-        try:
-            path = config_mod.app_dir() / "edhud.log"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8") as handle:
-                handle.write(time.strftime("%Y-%m-%d %H:%M:%S ") + text + "\n")
-        except OSError:
-            pass
+        """Строка в лог сессии — чтобы «застрявшая» система была видна постфактум."""
+        self.log.info(text)
 
     def _on_alert(self, alert: Alert) -> None:
         if alert.overlay:
@@ -481,11 +510,8 @@ class App:
         try:
             import traceback
 
-            path = config_mod.app_dir() / "error.log"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8") as handle:
-                handle.write(f"[{where}]\n" + traceback.format_exc() + "\n")
-        except OSError:
+            self.log.info(f"[{where}]\n" + traceback.format_exc().rstrip())
+        except Exception:  # noqa: BLE001 — диагностика не должна ронять кадр
             pass
 
     def _sync_local_route(self, limit: int = 60) -> None:
@@ -1195,7 +1221,7 @@ class App:
                     poll_status=self.cfg.status_poll_sec,
                     on_event=self._on_event,
                     on_catchup_done=self._on_journal_catchup,
-                    error_log=config_mod.app_dir() / "edhud.log",
+                    error_log=self.log.path or (config_mod.app_dir() / "edhud.log"),
                 )
                 self.watcher.start()
         self.alerts.configure(self.cfg)
@@ -1501,12 +1527,6 @@ class App:
                 self.overlay.root.after(200, loop)
 
         loop()
-        try:
-            from .update import cleanup_staging
-
-            cleanup_staging()
-        except Exception:
-            pass
         if (
             str(getattr(self.cfg, "update_check", "auto") or "auto") != "manual"
             and os.environ.get("EDHUD_SKIP_UPDATE") != "1"
@@ -1570,6 +1590,15 @@ class App:
                 self.cfg.save()
             except OSError:
                 pass
+        # Последняя строка лога: по ней видно, что выход был штатным, а не
+        # падением. Без неё «само закрылось» не отличить от «нажали Выйти».
+        try:
+            self.log.close(
+                f"корректный выход: работали {applog.uptime_text(time.monotonic() - self._started_at)}, "
+                f"система {self.state.system.name or '—'}"
+            )
+        except Exception:  # noqa: BLE001 — выход не должен падать из-за лога
+            pass
 
 
 def dump(journal_dir: str | Path) -> list[str]:

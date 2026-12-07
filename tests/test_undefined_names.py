@@ -227,10 +227,20 @@ class UndefinedNameTests(unittest.TestCase):
             self.assertTrue(handlers, f"{name}() не ловит свои ошибки отдельно")
 
     def test_tick_error_is_logged_not_swallowed_silently(self) -> None:
-        """Ошибка кадра обязана попадать в error.log, а не теряться."""
+        """Ошибка кадра обязана попасть в лог сессии, а не потеряться.
+
+        Раньше она уходила в отдельный error.log; с 1.17 у каждой сессии свой
+        файл (имя — дата и время старта), и всё пишется туда же. Проверяем
+        суть, а не имя файла: вызов записи в `_note_tick_error` есть, и он
+        идёт через лог сессии.
+        """
         source = (ROOT / "edhud" / "app.py").read_text(encoding="utf-8")
         self.assertIn("def _note_tick_error", source)
-        self.assertIn("error.log", source)
+        start = source.index("def _note_tick_error")
+        end = source.find("\n    def ", start + 10)
+        body = source[start:end if end > 0 else len(source)]
+        self.assertIn("self.log.info", body, "ошибка кадра не пишется в лог сессии")
+        self.assertIn("traceback.format_exc", body)
 
 
 if __name__ == "__main__":

@@ -165,6 +165,8 @@ class JournalWatcher(threading.Thread):
         del self.errors[:-50]
         if self.error_log is None:
             return
+        # error_log теперь указывает на лог текущей сессии: одна дата и один
+        # файл на всё, что случилось за запуск, а не отдельный error.log.
         try:
             self.error_log.parent.mkdir(parents=True, exist_ok=True)
             with self.error_log.open("a", encoding="utf-8") as handle:

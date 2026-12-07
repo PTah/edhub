@@ -374,6 +374,8 @@ class Config:
     # голос (Windows SAPI: русский или английский — по языку Windows)
     # обновления: auto — проверка релиза GitHub при запуске, manual — только из настроек
     update_check: str = "auto"
+    # каталог логов. Пусто — рядом с данными приложения (как раньше).
+    log_dir: str = ""
     voice_enabled: bool = True
     voice_bio: bool = True
     voice_first_discovery: bool = True

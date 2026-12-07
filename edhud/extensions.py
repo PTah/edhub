@@ -22,8 +22,16 @@ def private_dir() -> Path:
 
 
 def _log(text: str) -> None:
+    from . import applog
+
+    if text.startswith("extension load failed") and applog.current() is not None:
+        applog.log(text)
+        return
+    # До старта сессии (или без неё) — аварийный файл рядом с данными.
     try:
-        with open(config.app_dir() / "edhud.log", "a", encoding="utf-8") as fh:
+        path = config.app_dir() / "edhud.log"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
             fh.write(text.rstrip() + "\n")
     except OSError:
         pass

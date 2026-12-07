@@ -2,13 +2,13 @@
 """Проверка версий и подмена файлов обновления без сети и без PowerShell."""
 from __future__ import annotations
 
+import os
+import re
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
-
-import os
-import re
 from unittest import mock
 
 from edhud.update import (
@@ -17,6 +17,7 @@ from edhud.update import (
     CREATE_NO_WINDOW,
     Asset,
     _cleanup_incoming,
+    _cleanup_temp_meipass,
     _install_tree,
     _replace_file,
     _same_path,
@@ -164,6 +165,44 @@ class UpdateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch("edhud.update._updates_dir", lambda: Path(tmp) / "updates"):
                 _cleanup_incoming()  # каталога нет — не падаем
+
+    def test_cleanup_removes_stale_meipass(self) -> None:
+        """Брошенная распаковка onefile остаётся после падения процесса.
+
+        PyInstaller убирает `_MEIxxxx` только при штатном выходе; после краша
+        накопилось 13 каталогов на 228 МБ. Свой активный каталог трогать нельзя.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stale = root / "_MEI00001234"
+            stale.mkdir()
+            (stale / "python312.dll").write_bytes(b"dll")
+            fresh = root / "_MEI00005678"
+            fresh.mkdir()
+            stamp = time.time() - 48 * 3600
+            os.utime(stale, (stamp, stamp))
+
+            with mock.patch("tempfile.gettempdir", lambda: str(root)), mock.patch.dict(
+                os.environ, {"TEMP": str(root)}
+            ):
+                removed = _cleanup_temp_meipass(older_than=6 * 3600)
+            self.assertEqual(removed, 1)
+            self.assertFalse(stale.exists())
+            self.assertTrue(fresh.exists(), "свежая распаковка может быть живой")
+
+    def test_cleanup_never_touches_own_bundle(self) -> None:
+        """Свой `_MEIPASS` удалять нельзя: по нему грузятся модули."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mine = root / "_MEI00009999"
+            mine.mkdir()
+            stamp = time.time() - 48 * 3600
+            os.utime(mine, (stamp, stamp))
+            with mock.patch("tempfile.gettempdir", lambda: str(root)), mock.patch.dict(
+                os.environ, {"TEMP": str(root)}
+            ), mock.patch.object(sys, "_MEIPASS", str(mine), create=True):
+                self.assertEqual(_cleanup_temp_meipass(older_than=6 * 3600), 0)
+            self.assertTrue(mine.exists())
 
 
 class VersionSyncTests(unittest.TestCase):

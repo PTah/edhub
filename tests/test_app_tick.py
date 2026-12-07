@@ -122,6 +122,49 @@ class TickTests(unittest.TestCase):
         self.assertIsInstance(view, HudView)
         self.assertIsNotNone(view.route_row)
 
+    def test_shutdown_writes_graceful_exit_line(self) -> None:
+        """«Выйти» должно оставлять в логе строку о корректном выходе.
+
+        Без неё упавшее приложение и закрытое кнопкой выглядят одинаково:
+        файл обрывается на середине. Тест держит именно последнюю строку.
+        """
+        from edhud import applog
+
+        log_dir = Path(self._tmpdir) / "logs"
+        self.app.log = applog.SessionLog(log_dir)
+        self.app.log.start("старт")
+        path = self.app.log.path
+        self.assertIsNotNone(path)
+
+        self.app.shutdown()
+
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("старт", text)
+        self.assertIn("корректный выход", text)
+        # последняя непустая строка — именно про выход
+        last = [line for line in text.splitlines() if line.strip()][-1]
+        self.assertIn("корректный выход", last)
+
+    def test_start_writes_log_named_by_start_time(self) -> None:
+        """Имя файла лога — дата и время старта, и в нём строка о старте."""
+        from edhud import applog
+
+        log_dir = Path(self._tmpdir) / "logs2"
+        self.app.log = applog.SessionLog(log_dir)
+        self.app.watcher = None
+        self.app.load_locked_route = lambda: None
+        self.app._warm_nebulae = lambda: None
+        self.app.start()
+
+        path = self.app.log.path
+        self.assertIsNotNone(path)
+        import re
+
+        self.assertRegex(path.name, r"^edhud-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.log$")
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("старт EDHUD", text)
+        self.assertRegex(text, r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} старт")
+
 
 if __name__ == "__main__":
     unittest.main()

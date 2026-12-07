@@ -415,6 +415,7 @@ class SettingsDialog:
 
     def _build_general(self, frm: ttk.Frame, pad: dict) -> None:
         self.journal_dir = StringVar(value=self.cfg.journal_dir or "")
+        self.log_dir = StringVar(value=getattr(self.cfg, "log_dir", "") or "")
         self.width = IntVar(value=int(self.cfg.width))
         self.allow_network = BooleanVar(value=bool(self.cfg.allow_network))
         self.remote_enabled = BooleanVar(value=bool(self.cfg.remote_enabled))
@@ -500,6 +501,21 @@ class SettingsDialog:
         ttk.Label(
             frm,
             text=t("set.journals_hint"),
+            foreground="#666",
+        ).grid(row=row, column=0, columnspan=2, sticky="w", padx=10)
+        row += 1
+
+        ttk.Label(frm, text=t("set.logs")).grid(row=row, column=0, sticky="w", **pad)
+        row += 1
+        lrow = ttk.Frame(frm)
+        lrow.grid(row=row, column=0, columnspan=2, sticky="ew", **pad)
+        ttk.Entry(lrow, textvariable=self.log_dir, width=56).pack(side="left", fill="x", expand=True)
+        ttk.Button(lrow, text="…", width=3, command=self._browse_logs).pack(side="left", padx=(6, 0))
+        ttk.Button(lrow, text=t("set.logs_open"), command=self._open_logs).pack(side="left", padx=(6, 0))
+        row += 1
+        ttk.Label(
+            frm,
+            text=t("set.logs_hint"),
             foreground="#666",
         ).grid(row=row, column=0, columnspan=2, sticky="w", padx=10)
         row += 1
@@ -1272,6 +1288,39 @@ class SettingsDialog:
         if path:
             self.journal_dir.set(path)
 
+    def _browse_logs(self) -> None:
+        path = filedialog.askdirectory(parent=self.win, title=t("set.logs_browse"))
+        if path:
+            self.log_dir.set(path)
+
+    def _logs_path(self) -> Path:
+        """Каталог логов: из поля настроек, иначе тот же, что по умолчанию."""
+        from . import applog
+
+        return applog.resolve_dir(self.log_dir.get().strip())
+
+    def _open_logs(self) -> None:
+        """Открыть каталог логов в проводнике — частая просьба «где лог?»."""
+        import os
+        import subprocess
+        import sys
+
+        folder = self._logs_path()
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            messagebox.showerror("EDHUD", t("set.logs_err", path=str(folder)), parent=self.win)
+            return
+        try:
+            if sys.platform == "win32":
+                os.startfile(str(folder))  # type: ignore[attr-defined]
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(folder)])  # noqa: S603,S607
+            else:
+                subprocess.Popen(["xdg-open", str(folder)])  # noqa: S603,S607
+        except (OSError, AttributeError):
+            messagebox.showerror("EDHUD", t("set.logs_err", path=str(folder)), parent=self.win)
+
     def _save(self) -> None:
         journal = self.journal_dir.get().strip()
         self.cfg.journal_dir = journal or None
@@ -1280,6 +1329,15 @@ class SettingsDialog:
             if not p.is_dir():
                 messagebox.showerror("EDHUD", t("set.err_dir", path=p), parent=self.win)
                 return
+        logs = self.log_dir.get().strip()
+        if logs:
+            lp = Path(logs)
+            try:
+                lp.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                messagebox.showerror("EDHUD", t("set.logs_err", path=lp), parent=self.win)
+                return
+        self.cfg.log_dir = logs
         try:
             self._write_window_fields()
             self.cfg.width = max(400, min(3000, int(self.width.get())))

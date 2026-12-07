@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -134,21 +135,105 @@ def _updates_dir() -> Path:
 
 
 def cleanup_staging() -> None:
-    """Убрать мусор прошлых обновлений. Ошибки не важны.
+    """Убрать мусор прошлых обновлений и оборванных распаковок. Ошибки не важны.
 
-    Две утечки:
+    Три утечки:
 
     * `staging` — распаковка после успешного перезапуска (не нужна);
     * `incoming` — скачанные zip. `stage_update()` качал архив и распаковывал,
       но удалить было некому: за полтора месяца накопилось 75 архивов на
       0,9 ГБ, с 1.3.10 по 1.16.1. Нужен только архив, который скачивается
       сейчас, поэтому всё старше суток удаляем — идущую загрузку не тронем.
+      Обрывки `*.part` от прерванных загрузок не нужны никогда — их убираем
+      сразу, кроме совсем свежих (загрузка может идти прямо сейчас);
+    * `%TEMP%\\_MEIxxxx` — распаковка onefile-сборки. PyInstaller убирает её
+      при штатном выходе, но после падения процесса каталог остаётся
+      навсегда: накопилось 13 штук на 228 МБ.
     """
     staging = _updates_dir() / "staging"
     if staging.is_dir() and _is_under(Path(sys.executable), staging):
         return
     shutil.rmtree(staging, ignore_errors=True)
     _cleanup_incoming()
+    _cleanup_temp_meipass()
+
+
+def leftovers() -> dict[str, int]:
+    """Что можно убрать: старые архивы, staging, брошенные распаковки `_MEI*`.
+
+    Нужно, чтобы в лог попало не просто «почистили», а сколько чего было:
+    иначе при следующем разборе непонятно, копится мусор или нет.
+    """
+    counts: dict[str, int] = {}
+    incoming = _updates_dir() / "incoming"
+    if incoming.is_dir():
+        deadline = time.time() - 24 * 3600.0
+        part_deadline = time.time() - 3600.0
+        fresh = 0
+        parts = 0
+        stale = 0
+        try:
+            for path in incoming.iterdir():
+                if not path.is_file():
+                    continue
+                age = path.stat().st_mtime
+                if path.name.endswith(".part"):
+                    if age < part_deadline:
+                        parts += 1
+                    continue
+                if age <= deadline:
+                    stale += 1
+                else:
+                    fresh += 1
+        except OSError:
+            pass
+        if stale:
+            counts["архивов обновлений"] = stale
+        if parts:
+            counts["обрывков загрузки"] = parts
+    staging = _updates_dir() / "staging"
+    if staging.is_dir() and not _is_under(Path(sys.executable), staging):
+        counts["распаковок обновления"] = sum(1 for _ in staging.iterdir())
+    temp = _count_temp_meipass()
+    if temp:
+        counts["временных каталогов _MEI"] = temp
+    return counts
+
+
+def _count_temp_meipass() -> int:
+    bundle = getattr(sys, "_MEIPASS", None)
+    own = Path(bundle).resolve() if bundle else None
+    roots: set[Path] = {Path(tempfile.gettempdir())}
+    extra = os.environ.get("TEMP")
+    if extra:
+        try:
+            roots.add(Path(extra).resolve())
+        except (OSError, ValueError):
+            pass
+    deadline = time.time() - 6 * 3600.0
+    seen: set[str] = set()
+    total = 0
+    for root in roots:
+        if not root.is_dir():
+            continue
+        try:
+            items = [i for i in root.iterdir() if i.is_dir() and i.name.startswith("_MEI")]
+        except OSError:
+            continue
+        for folder in items:
+            key = str(folder).lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                if own is not None and _is_under(folder, own):
+                    continue
+                if folder.stat().st_mtime > deadline:
+                    continue
+            except OSError:
+                continue
+            total += 1
+    return total
 
 
 def _cleanup_incoming(older_than: float = 24 * 3600.0) -> None:
@@ -157,15 +242,68 @@ def _cleanup_incoming(older_than: float = 24 * 3600.0) -> None:
     if not incoming.is_dir():
         return
     deadline = time.time() - older_than
+    # Обрывок загрузки: если ему больше часа, качать уже нечего.
+    part_deadline = time.time() - 3600.0
     for path in incoming.iterdir():
         try:
             if not path.is_file():
                 continue
-            if path.stat().st_mtime > deadline:
+            age = path.stat().st_mtime
+            if path.name.endswith(".part"):
+                if age < part_deadline:
+                    path.unlink()
+                continue
+            if age > deadline:
                 continue
             path.unlink()
         except OSError:
             continue
+
+
+def _cleanup_temp_meipass(older_than: float = 6 * 3600.0) -> int:
+    """Удалить брошенные распаковки onefile в %TEMP%. Возвращает число каталогов.
+
+    Своя распаковка пропускается: по ней определяется `sys._MEIPASS`, и её
+    удаление на живом процессе сломает загрузку модулей. Остальные — мусор:
+    живой экземпляр держит свой каталог открытым, а Windows не даёт удалить
+    файлы занятого процесса, поэтому проверка `_is_under` и свежести
+    mtime достаточна.
+    """
+    bundle = getattr(sys, "_MEIPASS", None)
+    own = Path(bundle).resolve() if bundle else None
+    roots: set[Path] = {Path(tempfile.gettempdir())}
+    try:
+        extra = os.environ.get("TEMP")
+        if extra:
+            roots.add(Path(extra).resolve())
+    except (OSError, ValueError):
+        pass
+    removed = 0
+    seen: set[str] = set()
+    deadline = time.time() - older_than
+    for root in roots:
+        if not root or not root.is_dir():
+            continue
+        try:
+            candidates = [item for item in root.iterdir() if item.is_dir() and item.name.startswith("_MEI")]
+        except OSError:
+            continue
+        for folder in candidates:
+            key = str(folder).lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                if own is not None and _is_under(folder, own):
+                    continue
+                if folder.stat().st_mtime > deadline:
+                    continue
+                shutil.rmtree(folder, ignore_errors=True)
+                if not folder.exists():
+                    removed += 1
+            except OSError:
+                continue
+    return removed
 
 
 def _is_under(path: Path, root: Path) -> bool:
