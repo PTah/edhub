@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from edhud.update import (
     CREATE_BREAKAWAY_FROM_JOB,
     CREATE_NO_WINDOW,
     Asset,
+    _cleanup_incoming,
     _install_tree,
     _replace_file,
     _same_path,
@@ -135,6 +137,33 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual((target / "EDHUD.exe").read_bytes(), b"exe")
             self.assertEqual((target / "_internal" / "python.dll").read_bytes(), b"dll")
+
+    def test_cleanup_removes_old_archives_keeps_fresh(self) -> None:
+        """Регресс: `incoming` никто не чистил — 75 архивов на 0,9 ГБ за полтора месяца.
+
+        Скачанный zip нужен только до распаковки в `staging`; свежий файл
+        (идёт загрузка) трогать нельзя, иначе оборвётся обновление.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            incoming = Path(tmp) / "updates" / "incoming"
+            incoming.mkdir(parents=True)
+            old = incoming / "EDHUD-portable-1.3.10.zip"
+            old.write_bytes(b"old")
+            fresh = incoming / "EDHUD-portable-1.16.2.zip"
+            fresh.write_bytes(b"fresh")
+            stamp = time.time() - 40 * 24 * 3600
+            os.utime(old, (stamp, stamp))
+
+            with mock.patch("edhud.update._updates_dir", lambda: Path(tmp) / "updates"):
+                _cleanup_incoming()
+
+            self.assertFalse(old.exists(), "старый архив должен быть удалён")
+            self.assertTrue(fresh.exists(), "свежий архив (идущая загрузка) удалён быть не должен")
+
+    def test_cleanup_survives_missing_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch("edhud.update._updates_dir", lambda: Path(tmp) / "updates"):
+                _cleanup_incoming()  # каталога нет — не падаем
 
 
 class VersionSyncTests(unittest.TestCase):

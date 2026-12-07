@@ -134,11 +134,38 @@ def _updates_dir() -> Path:
 
 
 def cleanup_staging() -> None:
-    """Старая распаковка после успешного перезапуска. Ошибки не важны."""
+    """Убрать мусор прошлых обновлений. Ошибки не важны.
+
+    Две утечки:
+
+    * `staging` — распаковка после успешного перезапуска (не нужна);
+    * `incoming` — скачанные zip. `stage_update()` качал архив и распаковывал,
+      но удалить было некому: за полтора месяца накопилось 75 архивов на
+      0,9 ГБ, с 1.3.10 по 1.16.1. Нужен только архив, который скачивается
+      сейчас, поэтому всё старше суток удаляем — идущую загрузку не тронем.
+    """
     staging = _updates_dir() / "staging"
     if staging.is_dir() and _is_under(Path(sys.executable), staging):
         return
     shutil.rmtree(staging, ignore_errors=True)
+    _cleanup_incoming()
+
+
+def _cleanup_incoming(older_than: float = 24 * 3600.0) -> None:
+    """Удалить скачанные архивы старше суток. Свежий (идущий) — оставить."""
+    incoming = _updates_dir() / "incoming"
+    if not incoming.is_dir():
+        return
+    deadline = time.time() - older_than
+    for path in incoming.iterdir():
+        try:
+            if not path.is_file():
+                continue
+            if path.stat().st_mtime > deadline:
+                continue
+            path.unlink()
+        except OSError:
+            continue
 
 
 def _is_under(path: Path, root: Path) -> bool:
