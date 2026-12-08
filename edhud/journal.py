@@ -1,10 +1,10 @@
 # Edited by nc.ai 1.2.11 on Papasha 2026-11-14 19:52:08
-"""Чтение журналов Elite Dangerous: Journal*.log, Status.json, NavRoute.json.
+"""Чтение журналов Elite Dangerous: Journal*.log, Status.json, NavRoute.json, Cargo.json.
 
 Подход тот же, что в EDMarketConnector/monitor.py: находим самый свежий файл
 Journal*.log, читаем его целиком при старте (чтобы восстановить состояние), а
-дальше читаем только новые строки. Status.json и NavRoute.json опрашиваются по
-mtime — они перезаписываются игрой целиком.
+дальше читаем только новые строки. Status.json / NavRoute.json / Cargo.json
+опрашиваются по mtime — они перезаписываются игрой целиком.
 """
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def newest_journal(folder: Path) -> Path | None:
 
 
 class JournalWatcher(threading.Thread):
-    """Фоновый поток: журнал + Status.json + NavRoute.json -> GameState."""
+    """Фоновый поток: журнал + Status/NavRoute/Cargo.json -> GameState."""
 
     def __init__(
         self,
@@ -63,6 +63,7 @@ class JournalWatcher(threading.Thread):
         self._offset = 0
         self._status_mtime = 0.0
         self._navroute_mtime = 0.0
+        self._cargo_mtime = 0.0
         self._navroute_deferred = False
         self._partial = ""
         self._catchup_pending = bool(replay)
@@ -100,6 +101,7 @@ class JournalWatcher(threading.Thread):
         self.read_journal()
         self.read_status()
         self.read_navroute()
+        self.read_cargo()
 
     # -------------------------------------------------------------- журнал
     def read_journal(self) -> None:
@@ -272,6 +274,33 @@ class JournalWatcher(threading.Thread):
         elif self.state.route.source == "game" and not self.state.route.locked:
             self.state.route = Route()
 
+    # ---------------------------------------------------------------- cargo
+    def read_cargo(self) -> None:
+        """`Cargo.json` — полный снимок трюма; событие `Cargo` иногда опаздывает."""
+        path = self.folder / "Cargo.json"
+        try:
+            stat = path.stat()
+        except OSError:
+            return
+        mtime = stat.st_mtime
+        if mtime == self._cargo_mtime:
+            return
+        data = self._read_json_atomic(path)
+        if data is None:
+            return
+        try:
+            if path.stat().st_mtime != mtime:
+                return
+        except OSError:
+            return
+        self._cargo_mtime = mtime
+        event = dict(data)
+        event.setdefault("event", "Cargo")
+        try:
+            self.state.apply(event)
+        except Exception as exc:  # noqa: BLE001 — как у строк журнала
+            self._record_error(event, exc)
+
 
 def load_snapshot(folder: Path) -> GameState:
     """Одноразовое чтение журнала/статуса (для --dump и тестов)."""
@@ -280,4 +309,5 @@ def load_snapshot(folder: Path) -> GameState:
     watcher.read_journal()
     watcher.read_status()
     watcher.read_navroute()
+    watcher.read_cargo()
     return state

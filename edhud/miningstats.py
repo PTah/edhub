@@ -38,6 +38,7 @@ MINING_SESSION_BREAKS: frozenset[str] = frozenset(
         "CarrierJump",
         "SupercruiseEntry",
         "Liftoff",
+        "LaunchSRV",
         "DockSRV",
         "Embark",
         "Disembark",

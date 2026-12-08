@@ -1037,6 +1037,9 @@ class MiningTab:
             stats_text = metrics.session_text(self.price_index)
             if stats_text:
                 parts.append(stats_text)
+        loadout = self._loadout_hint_text()
+        if loadout:
+            parts.append(loadout)
         hint = self._ring_hint_text()
         if hint:
             parts.append(hint)
@@ -1044,6 +1047,26 @@ class MiningTab:
         if sell:
             parts.append(sell)
         return " · ".join(parts)
+
+    def _loadout_hint_text(self) -> str:
+        """Ангар ТРП / mining laser / текущий тип ТРП — из Loadout и LaunchSRV."""
+        state = self._state
+        bits: list[str] = []
+        if getattr(state, "has_vehicle_hangar", False):
+            bits.append(t("mining.loadout_ok"))
+        else:
+            # Loadout ещё не пришёл — молчим, чтобы не пугать при старте.
+            if getattr(state, "ship", None) or getattr(state, "jump_range", 0):
+                bits.append(t("mining.loadout_no_hangar"))
+        if getattr(state, "has_mining_laser", False) or getattr(state, "has_mining_tools", False):
+            bits.append(t("mining.loadout_mining_laser"))
+        elif getattr(state, "ship", None) or getattr(state, "jump_range", 0):
+            bits.append(t("mining.loadout_no_mining_laser"))
+        label = getattr(state, "srv_label", "") or ""
+        in_srv = bool(getattr(getattr(state, "status", None), "srv", False) or state.mode == "SRV")
+        if label and in_srv:
+            bits.append(t("mining.srv_now", name=label))
+        return " · ".join(bits)
 
     def _sell_context(self):
         """Координаты текущей системы и прыжковый радиус — для ранга сбыта."""

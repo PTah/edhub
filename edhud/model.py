@@ -33,16 +33,29 @@ FLAG_DOCKED = 1 << 0
 FLAG_LANDED = 1 << 1
 FLAG_SUPERCRUISE = 1 << 4
 FLAG_SCOOPING = 1 << 11
-# Бит 17 — FsdCharging в Status.json (журнал Frontier). Бит 12 — ручник ТРП.
+# Бит 12 — ручник ТРП; 13–15 / 31 — башня, ассист, дальний свет.
+FLAG_SRV_HANDBRAKE = 1 << 12
+FLAG_SRV_TURRET = 1 << 13
+FLAG_SRV_TURRET_RETRACTED = 1 << 14
+FLAG_SRV_DRIVE_ASSIST = 1 << 15
+# Бит 17 — FsdCharging в Status.json (журнал Frontier).
 FLAG_FSD_CHARGING = 1 << 17
 FLAG_HAS_LAT_LONG = 1 << 21
 FLAG_IN_SRV = 1 << 26
 FLAG_FSD_JUMP = 1 << 30
+FLAG_SRV_HIGH_BEAM = 1 << 31
 FLAG_LOW_FUEL = 1 << 19
 FLAG_IN_MAINSHIP = 1 << 24
 FLAG_IN_FIGHTER = 1 << 25
 # Flags2: планирование / атмосфера
 FLAG2_GLIDE = 1 << 12
+
+# LaunchSRV.SRVType → короткое имя для HUD.
+_SRV_TYPE_LABELS = {
+    "testbuggy": "Scarab",
+    "combat_multicrew_srv_01": "Scorpion",
+    "mev_rhino": "Rhino",
+}
 # ниже этого (м) считаем, что ещё в атмосфере / у поверхности
 ATMOSPHERE_ALT_M = 100_000.0
 # Слова степени в строке Atmosphere из журнала: «thin neon rich atmosphere».
@@ -140,6 +153,52 @@ def is_pml_target(name: str | None) -> bool:
     """Цель — точка планетарной добычи (Rhino), а не станция/тело/карриер."""
     return bool(_PML_NAME_RE.search(str(name or "")))
 
+
+def srv_type_label(srv_type: str | None, localised: str | None = None) -> str:
+    """Короткое имя ТРП: Rhino / Scarab / Scorpion; иначе локаль или сырой тип."""
+    key = str(srv_type or "").strip().lower()
+    if key in _SRV_TYPE_LABELS:
+        return _SRV_TYPE_LABELS[key]
+    text = str(localised or "").strip()
+    if text.lower().startswith("srv "):
+        text = text[4:].strip()
+    if text:
+        return text
+    return str(srv_type or "").strip()
+
+
+def _module_item(mod: dict) -> str:
+    return str(mod.get("Item") or mod.get("item") or "").lower()
+
+
+def loadout_has_vehicle_hangar(modules: list | None) -> bool:
+    """В Loadout есть Planetary Vehicle Hangar (`…BuggyBay…`)."""
+    for mod in modules or []:
+        if isinstance(mod, dict) and "buggybay" in _module_item(mod):
+            return True
+    return False
+
+
+def loadout_has_mining_laser(modules: list | None) -> bool:
+    """В Loadout есть Mining Laser / Mining Lance (`…MiningLaser…`)."""
+    for mod in modules or []:
+        if isinstance(mod, dict) and "mininglaser" in _module_item(mod):
+            return True
+    return False
+
+
+def loadout_has_mining_tools(modules: list | None) -> bool:
+    """Лазер или инструменты кольцевой добычи (абразия / сейсмо / SSDM)."""
+    if loadout_has_mining_laser(modules):
+        return True
+    markers = ("mining_abrblstr", "mining_seism", "mining_subsurf", "human_extraction")
+    for mod in modules or []:
+        if not isinstance(mod, dict):
+            continue
+        item = _module_item(mod)
+        if any(marker in item for marker in markers):
+            return True
+    return False
 
 
 def is_ring_body(name: str | None) -> bool:
@@ -939,6 +998,8 @@ class Status:
     fuel_main: float = 0.0
     fuel_reserve: float = 0.0
     cargo: float = 0.0
+    pips: tuple[int, int, int] = (0, 0, 0)
+    fire_group: int = 0
     lat: float | None = None
     lon: float | None = None
     altitude: float | None = None
@@ -968,8 +1029,23 @@ class Status:
         fuel = data.get("Fuel") or {}
         if isinstance(fuel, dict):
             self.fuel_main = float(fuel.get("FuelMain") or 0.0)
-            self.fuel_reserve = float(fuel.get("FuelReserve") or 0.0)
+            # В Status.json поле называется FuelReservoir; FuelReserve — устаревший ключ.
+            self.fuel_reserve = float(
+                fuel.get("FuelReservoir") if fuel.get("FuelReservoir") is not None else fuel.get("FuelReserve") or 0.0
+            )
         self.cargo = float(data.get("Cargo") or 0.0)
+        pips = data.get("Pips")
+        if isinstance(pips, (list, tuple)) and len(pips) >= 3:
+            try:
+                self.pips = (int(pips[0]), int(pips[1]), int(pips[2]))
+            except (TypeError, ValueError):
+                self.pips = (0, 0, 0)
+        else:
+            self.pips = (0, 0, 0)
+        try:
+            self.fire_group = int(data.get("FireGroup") or 0)
+        except (TypeError, ValueError):
+            self.fire_group = 0
         self.lat = _f(data.get("Latitude"))
         self.lon = _f(data.get("Longitude"))
         self.altitude = _f(data.get("Altitude"))
@@ -1019,6 +1095,26 @@ class Status:
     @property
     def srv(self) -> bool:
         return self.flag(FLAG_IN_SRV)
+
+    @property
+    def srv_handbrake(self) -> bool:
+        return self.flag(FLAG_SRV_HANDBRAKE)
+
+    @property
+    def srv_turret(self) -> bool:
+        return self.flag(FLAG_SRV_TURRET)
+
+    @property
+    def srv_turret_retracted(self) -> bool:
+        return self.flag(FLAG_SRV_TURRET_RETRACTED)
+
+    @property
+    def srv_drive_assist(self) -> bool:
+        return self.flag(FLAG_SRV_DRIVE_ASSIST)
+
+    @property
+    def srv_high_beam(self) -> bool:
+        return self.flag(FLAG_SRV_HIGH_BEAM)
 
     @property
     def in_ship(self) -> bool:
@@ -1147,6 +1243,14 @@ class GameState:
     ship_name: str | None = None
     # максимальный прыжок из Loadout: нужен для ранга «цена × достижимость»
     jump_range: float = 0.0
+    cargo_capacity: int = 0
+    # флаги из Loadout.Modules: ангар ТРП и инструменты добычи
+    has_vehicle_hangar: bool = False
+    has_mining_laser: bool = False
+    has_mining_tools: bool = False
+    # текущий / последний высаженный ТРП (LaunchSRV)
+    srv_type: str | None = None
+    srv_type_localised: str | None = None
     game_mode: str | None = None
     mode: str = "Ship"  # Ship | SRV | OnFoot
     system: System = field(default_factory=System)
@@ -1343,6 +1447,38 @@ class GameState:
             self.jump_range = float(e.get("MaxJumpRange") or self.jump_range or 0.0)
         except (TypeError, ValueError):
             pass
+        try:
+            self.cargo_capacity = int(e.get("CargoCapacity") or 0)
+        except (TypeError, ValueError):
+            self.cargo_capacity = 0
+        modules = e.get("Modules")
+        if not isinstance(modules, list):
+            modules = []
+        self.has_vehicle_hangar = loadout_has_vehicle_hangar(modules)
+        self.has_mining_laser = loadout_has_mining_laser(modules)
+        self.has_mining_tools = loadout_has_mining_tools(modules)
+
+    @property
+    def srv_label(self) -> str:
+        """Короткое имя текущего ТРП для HUD (`Rhino` / `Scarab` / …)."""
+        return srv_type_label(self.srv_type, self.srv_type_localised)
+
+    def _on_launchsrv(self, e: dict) -> None:
+        """Высадка в ТРП: тип (Scarab / Scorpion / Rhino) и режим SRV."""
+        self.srv_type = str(e.get("SRVType") or "").strip() or None
+        local = e.get("SRVType_Localised")
+        self.srv_type_localised = str(local).strip() if isinstance(local, str) and local.strip() else None
+        self.mode = "SRV"
+
+    def _on_docksrv(self, e: dict) -> None:
+        """Возврат ТРП на корабль. Тип оставляем — это последний высаженный ТРП."""
+        srv_type = str(e.get("SRVType") or "").strip()
+        if srv_type:
+            self.srv_type = srv_type
+        local = e.get("SRVType_Localised")
+        if isinstance(local, str) and local.strip():
+            self.srv_type_localised = local.strip()
+        self.mode = "Ship"
 
     def _on_shutdown(self, _e: dict) -> None:
         self.game_running = False
@@ -2379,6 +2515,13 @@ class GameState:
                 self.current_body_name = self.status.body_name or self.current_body_name
         if self.status.body_name and not self.current_body_name:
             self.current_body_name = self.status.body_name
+        # Режим: Status надёжнее разовых событий, если LaunchSRV пропустили.
+        if self.status.srv:
+            self.mode = "SRV"
+        elif self.status.on_foot:
+            self.mode = "OnFoot"
+        elif self.status.in_ship or self.status.landed or self.status.docked:
+            self.mode = "Ship"
         self._sync_atmosphere()
         self._note_bio_destination()
         self._sync_bio_system_overview()

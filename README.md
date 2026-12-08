@@ -30,7 +30,7 @@ English: [install](docs/install-windows.en.md) · [data uploads](docs/data-uploa
 
 | Проект | Что взято |
 |---|---|
-| **EDMarketConnector** (EDCD, Python) | Чтение `Journal*.log` (самый свежий файл, дочитывание с позиции, replay при старте), `Status.json`/`NavRoute.json` по mtime, поиск каталога журналов, разбор битов `Flags` статуса. |
+| **EDMarketConnector** (EDCD, Python) | Чтение `Journal*.log` (самый свежий файл, дочитывание с позиции, replay при старте), `Status.json`/`NavRoute.json`/`Cargo.json` по mtime, поиск каталога журналов, разбор битов `Flags` статуса. |
 | **SrvSurvey** (njthomson, C#) | Оверлей: окно без рамки, always-on-top, сквозное для мыши (`WS_EX_TRANSPARENT`/`WS_EX_NOACTIVATE`). Движок предсказания биологии (`BioCriteria`/`BioPredictor`) и **данные** `bio-criteria/*.json`, таблица родов и дистанции проб, карта галактических регионов, справочник кодекса (имена и стоимость Vista Genomics), **формула стоимости скана** (`Util.GetBodyValue`), Guardian bubble, кэш систем. |
 | **EDDiscovery** (C#) | Идеи по маршрутам: `NavRoute.json` как источник, прогресс/остаток, плоттеры (Spansh Galaxy Plotter), маршрут отдельно от игры. |
 | **EDEB / Exploration Buddy** (CMDR Panostrede) | Набор функций и вид HUD: маршрут с прогрессом, блокировка/импорт маршрута, предсказание видов, статус анализа (1/3 → готово), индикатор клональной колонии, ценность проб, HUD поверх игры, **догрузка тел, открытых другими командирами**, «?» для тел без данных. |
@@ -463,6 +463,18 @@ lat/lon из `Status.json` склеиваются в точки (радиус с
 
 Формат точек совместим по смыслу с RhinoSpotter / Community Deposits
 (`lat/lon`, материал, тонны, выработка), но чужие базы EDHUD не импортирует.
+
+### ТРП, Loadout и трюм
+
+* `LaunchSRV` / `DockSRV` дают тип ТРП (`mev_rhino` → Rhino, `testbuggy` →
+  Scarab, `combat_multicrew_srv_01` → Scorpion); в HUD вместо голого `[SRV]`
+  показывается `[Rhino]` / `[Scarab]` / …;
+* `Status.json`: `Pips`, `FireGroup`, биты ручника/башни/ассиста/дальнего света
+  ТРП; бак резервуара читается из `FuelReservoir` (раньше ошибочно ждали
+  `FuelReserve`);
+* `Loadout.Modules` — есть ли Planetary Vehicle Hangar и mining laser
+  (подсказка на вкладке «Добыча»);
+* `Cargo.json` читается по mtime дополнительно к событию `Cargo` журнала.
 
 ### Номер точки PML: что игра всё-таки отдаёт
 

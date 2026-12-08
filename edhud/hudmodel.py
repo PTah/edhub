@@ -273,8 +273,10 @@ def _body_row(state: GameState, cfg) -> Row:
             style = "bad" if dist < need else "ok"
             row.segments.append(Segment(t("hud.colony", dist=_meters(dist), need=need), style))
 
-    if state.status.srv:
-        row.segments.append(Segment("   [SRV]", "accent"))
+    if state.status.srv or state.mode == "SRV":
+        label = getattr(state, "srv_label", "") or ""
+        tag = f"   [{label}]" if label else "   [SRV]"
+        row.segments.append(Segment(tag, "accent"))
     elif state.mode == "OnFoot":
         row.segments.append(Segment(t("hud.on_foot"), "accent"))
     if state.legacy:
